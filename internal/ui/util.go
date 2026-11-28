@@ -53,12 +53,70 @@ func newFilterInput(placeholder string) textinput.Model {
 	return fi
 }
 
+// isPrintableASCII reports whether s contains only printable single-column
+// ASCII bytes (0x20..0x7e), with no ANSI escapes, control chars, or multibyte
+// runes. Such strings have display width equal to len(s) and can be sliced by
+// byte index directly.
+func isPrintableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// displayWidth returns the terminal cell width of s with a zero-allocation
+// fast path for printable ASCII.
+func displayWidth(s string) int {
+	if isPrintableASCII(s) {
+		return len(s)
+	}
+	return ansi.StringWidth(s)
+}
+
+// stripANSI removes ANSI escape sequences from s, returning s directly when no
+// ESC byte is present.
+func stripANSI(s string) string {
+	if strings.IndexByte(s, 0x1b) < 0 {
+		return s
+	}
+	return ansi.Strip(s)
+}
+
+// cutLine returns the cells of s in [left, right) with a zero-allocation fast
+// path for printable ASCII.
+func cutLine(s string, left, right int) string {
+	if isPrintableASCII(s) {
+		if left < 0 {
+			left = 0
+		}
+		if right > len(s) {
+			right = len(s)
+		}
+		if left >= right {
+			return ""
+		}
+		return s[left:right]
+	}
+	return ansi.Cut(s, left, right)
+}
+
 // truncate shortens s to at most w display columns, adding an ellipsis when
 // cut. It is display-width and ANSI aware (the same engine used everywhere else
 // in the package).
 func truncate(s string, w int) string {
 	if w <= 0 {
 		return ""
+	}
+	if isPrintableASCII(s) {
+		if len(s) <= w {
+			return s
+		}
+		if w == 1 {
+			return "…"
+		}
+		return s[:w-1] + "…"
 	}
 	return ansi.Truncate(s, w, "…")
 }

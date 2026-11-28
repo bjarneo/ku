@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"sort"
 	"strings"
 )
@@ -13,6 +14,10 @@ import (
 // fallback for abbreviations, so typing part of a name does not drown the
 // real hits in scattered-letter matches.
 func fuzzyRank[T any](items []T, q string, hay func(T) string) []T {
+	if q == "" {
+		return slices.Clone(items)
+	}
+	pq := strings.ToLower(q)
 	type scored struct {
 		item  T
 		score int
@@ -21,7 +26,10 @@ func fuzzyRank[T any](items []T, q string, hay func(T) string) []T {
 	var ms []scored
 	anyExact := false
 	for _, it := range items {
-		if s, exact, ok := matchScore(q, hay(it)); ok {
+		if s, exact, ok := matchScoreLower(pq, strings.ToLower(hay(it))); ok {
+			if anyExact && !exact {
+				continue
+			}
 			ms = append(ms, scored{it, s, exact})
 			anyExact = anyExact || exact
 		}
@@ -50,10 +58,17 @@ func matchScore(pattern, text string) (score int, exact, ok bool) {
 	if pattern == "" {
 		return 0, true, true
 	}
-	if s, ok := substringScore(pattern, text); ok {
+	return matchScoreLower(strings.ToLower(pattern), strings.ToLower(text))
+}
+
+func matchScoreLower(p, t string) (score int, exact, ok bool) {
+	if p == "" {
+		return 0, true, true
+	}
+	if s, ok := substringScoreLower(p, t); ok {
 		return s, true, true
 	}
-	s, ok := fuzzyScore(pattern, text)
+	s, ok := fuzzyScoreLower(p, t)
 	return s, false, ok
 }
 
@@ -61,8 +76,10 @@ func matchScore(pattern, text string) (score int, exact, ok bool) {
 // score prefers a hit at the start of text, then at a word boundary, then an
 // earlier position, then a shorter text.
 func substringScore(pattern, text string) (int, bool) {
-	p := strings.ToLower(pattern)
-	t := strings.ToLower(text)
+	return substringScoreLower(strings.ToLower(pattern), strings.ToLower(text))
+}
+
+func substringScoreLower(p, t string) (int, bool) {
 	first := strings.Index(t, p)
 	if first < 0 {
 		return 0, false
@@ -98,9 +115,10 @@ func fuzzyScore(pattern, text string) (int, bool) {
 	if pattern == "" {
 		return 0, true
 	}
-	p := strings.ToLower(pattern)
-	t := strings.ToLower(text)
+	return fuzzyScoreLower(strings.ToLower(pattern), strings.ToLower(text))
+}
 
+func fuzzyScoreLower(p, t string) (int, bool) {
 	score := 0
 	ti := 0
 	last := -2

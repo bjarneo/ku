@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -251,6 +252,9 @@ func (a App) adoptStartup(m startupReadyMsg) (tea.Model, tea.Cmd) {
 		a.focus = focusMain
 	}
 	a.loading = true // keep the spinner running through the first load
+	if a.screen == screenCockpit {
+		a.cockpitAt = time.Now()
+	}
 	return a, tea.Batch(tickCmd(), a.loadCmd())
 }
 
@@ -449,6 +453,9 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 
 	case namespacesMsg:
+		if m.client != a.client {
+			return a, nil
+		}
 		if a.overlay == overlaySelector && a.sel.kind == selNamespace {
 			if m.err != nil {
 				a.setStatus(trimErr(m.err), true)
@@ -501,6 +508,9 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 
 	case clientReadyMsg:
+		if m.seq != 0 && m.seq != a.lookupSeq {
+			return a, nil
+		}
 		if m.err != nil {
 			a.setStatus(trimErr(m.err), true)
 			return a, nil
@@ -508,6 +518,9 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.adoptClient(m.client)
 
 	case nodeCordonStateMsg:
+		if m.client != a.client {
+			return a, nil
+		}
 		if m.err != nil {
 			a.setStatus("cordon: "+trimErr(m.err), true)
 			return a, nil
@@ -1262,6 +1275,7 @@ func (a App) switchToCockpit() (tea.Model, tea.Cmd) {
 
 func (a App) reloadCockpit() (tea.Model, tea.Cmd) {
 	a.loading = true
+	a.cockpitAt = time.Now()
 	a.loadSeq++
 	return a, tea.Batch(loadCockpitCmd(a.client, a.loadSeq), a.spin.Tick)
 }
@@ -2299,7 +2313,7 @@ func (a App) openPalette() (tea.Model, tea.Cmd) {
 		if a.dev && devHiddenResource(ri) {
 			continue
 		}
-		items = append(items, selItem{title: ri.Resource, desc: resourceDesc(ri), id: "res:" + ri.Key()})
+		items = append(items, selItem{title: ri.Resource, desc: resourceDesc(ri), id: "res:" + ri.Key(), aliases: ri.ShortNames})
 	}
 	a.sel.open(selPalette, "Command palette", "type a command or resource", items, false)
 	a.overlay = overlaySelector
@@ -2312,7 +2326,7 @@ func (a App) openResourceJump() (tea.Model, tea.Cmd) {
 		if a.dev && devHiddenResource(ri) {
 			continue
 		}
-		items = append(items, selItem{title: ri.Resource, desc: resourceDesc(ri), id: ri.Key()})
+		items = append(items, selItem{title: ri.Resource, desc: resourceDesc(ri), id: ri.Key(), aliases: ri.ShortNames})
 	}
 	a.sel.open(selResource, "Jump to resource", "pods, deploy, svc…", items, false)
 	a.overlay = overlaySelector
@@ -2411,7 +2425,7 @@ func (a App) applySelection(res selResult) (tea.Model, tea.Cmd) {
 		}
 		a.lookupSeq++
 		a.setStatus("switching context…", false)
-		return a, switchContextCmd(res.id, a.client.Kubeconfig(), a.impersonate)
+		return a, switchContextCmd(a.lookupSeq, res.id, a.client.Kubeconfig(), a.impersonate)
 	case selContainer:
 		return a.startLogs(a.logTarget.ns, a.logTarget.name, res.id, a.logPrevious[res.id])
 	case selExecContainer:
@@ -3045,8 +3059,13 @@ func shortContext(name string) string {
 }
 
 func trimErr(err error) string {
-	s := strings.ReplaceAll(err.Error(), "\n", " ")
-	return truncate(s, 120)
+	s := strings.ReplaceAll(k8s.FormatError(err), "\n", " ")
+	limit := 120
+	var authErr *k8s.ExecAuthError
+	if errors.As(err, &authErr) {
+		limit = 180
+	}
+	return truncate(s, limit)
 }
 
 // persist remembers the current context, namespace, and theme for the next launch.

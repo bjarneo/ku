@@ -6,7 +6,6 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 
 	"github.com/bjarneo/ku/internal/k8s"
 )
@@ -243,15 +242,38 @@ func (v *tableView) rebuild() {
 	// reasons the user cannot see.
 	v.rows = fuzzyRank(v.allRows, v.filter.Value(), v.visibleText)
 
-	// Optional explicit column sort, layered on top of the filter.
-	if v.sortCol >= 0 && v.sortCol < len(v.cols) {
+	// Optional explicit column sort, layered on top of the filter. Precompute
+	// sort keys once per row (O(N)) rather than re-parsing on every comparison.
+	if v.sortCol >= 0 && v.sortCol < len(v.cols) && len(v.rows) > 1 {
+		type sortItem struct {
+			row k8s.Row
+			raw string
+			val float64
+			ok  bool
+		}
+		items := make([]sortItem, len(v.rows))
+		for i, r := range v.rows {
+			raw := cell(r.Cells, v.sortCol)
+			val, ok := sortVal(raw)
+			items[i] = sortItem{row: r, raw: raw, val: val, ok: ok}
+		}
 		less := func(i, j int) bool {
-			return cellLess(cell(v.rows[i].Cells, v.sortCol), cell(v.rows[j].Cells, v.sortCol))
+			a, b := &items[i], &items[j]
+			if a.ok && b.ok {
+				return a.val < b.val
+			}
+			if a.ok != b.ok {
+				return a.ok
+			}
+			return naturalLess(a.raw, b.raw)
 		}
 		if v.sortDesc {
-			sort.SliceStable(v.rows, func(i, j int) bool { return less(j, i) })
+			sort.SliceStable(items, func(i, j int) bool { return less(j, i) })
 		} else {
-			sort.SliceStable(v.rows, less)
+			sort.SliceStable(items, less)
+		}
+		for i := range items {
+			v.rows[i] = items[i].row
 		}
 	}
 
@@ -474,8 +496,9 @@ func (v tableView) Update(msg tea.Msg) (tableView, tea.Cmd) {
 // --- rendering --------------------------------------------------------------
 
 func (v tableView) View() string {
+	plan := v.renderPlan()
 	lines := make([]string, 0, v.height)
-	lines = append(lines, v.headerLine())
+	lines = append(lines, v.headerLineWithPlan(plan))
 	vr := v.visibleRows()
 	for i := 0; i < vr; i++ {
 		idx := v.offset + i
@@ -483,13 +506,16 @@ func (v tableView) View() string {
 			lines = append(lines, "")
 			continue
 		}
-		lines = append(lines, v.renderRow(v.rows[idx], idx == v.cursor))
+		lines = append(lines, v.renderRow(plan, v.rows[idx], idx == v.cursor))
 	}
 	return strings.Join(lines, "\n")
 }
 
 func (v tableView) headerLine() string {
-	plan := v.renderPlan()
+	return v.headerLineWithPlan(v.renderPlan())
+}
+
+func (v tableView) headerLineWithPlan(plan []colSlot) string {
 	var b strings.Builder
 	for slot, cs := range plan {
 		ci := v.vis[cs.n]
@@ -510,25 +536,28 @@ func (v tableView) headerLine() string {
 				title = strings.TrimRight(cellFit(title, cs.width-1), " ") + "›"
 			}
 		}
-		b.WriteString(" " + v.th.HeaderVal.Render(cellFit(title, cs.width)) + " ")
+		b.WriteByte(' ')
+		b.WriteString(v.th.HeaderVal.Render(cellFit(title, cs.width)))
+		b.WriteByte(' ')
 	}
 	return b.String()
 }
 
-func (v tableView) renderRow(row k8s.Row, selected bool) string {
-	plan := v.renderPlan()
+func (v tableView) renderRow(plan []colSlot, row k8s.Row, selected bool) string {
 	var b strings.Builder
 	for _, cs := range plan {
 		ci := v.vis[cs.n]
 		val := cell(row.Cells, ci)
 		txt := cellFit(val, cs.width)
+		b.WriteByte(' ')
 		if selected {
-			b.WriteString(" " + txt + " ") // colored later via the whole-row highlight
+			b.WriteString(txt) // colored later via the whole-row highlight
 		} else if row.Dimmed {
-			b.WriteString(" " + v.th.Dim.Render(txt) + " ")
+			b.WriteString(v.th.Dim.Render(txt))
 		} else {
-			b.WriteString(" " + styleCell(v.th, v.cols[ci].Name, val).Render(txt) + " ")
+			b.WriteString(styleCell(v.th, v.cols[ci].Name, val).Render(txt))
 		}
+		b.WriteByte(' ')
 	}
 	if selected {
 		return v.th.SelItemSel.Render(b.String())
@@ -540,7 +569,7 @@ func (v tableView) renderRow(row k8s.Row, selected bool) string {
 // it on the right to exactly w.
 func cellFit(s string, w int) string {
 	s = truncate(s, w)
-	if pad := w - ansi.StringWidth(s); pad > 0 {
+	if pad := w - displayWidth(s); pad > 0 {
 		s += strings.Repeat(" ", pad)
 	}
 	return s

@@ -127,3 +127,32 @@ func TestPagerTrimsInChunksAtCap(t *testing.T) {
 		t.Fatalf("viewport is out of sync with the buffer: %q vs %q", l.vp.lines[0], l.lines[0])
 	}
 }
+
+func TestPagerIncrementalTrimMatchesFullSetWithoutFilter(t *testing.T) {
+	l := newLogView(PickTheme("ansi"))
+	l.setSize(60, 12)
+	for i := range maxLogLines + logTrimChunk + 37 {
+		l.storeLine(fmt.Sprintf("line-%05d %s", i, strings.Repeat("x", i%90)))
+		if i%50 == 49 {
+			l.syncViewport()
+		}
+	}
+	l.syncViewport()
+
+	ref := newPagerViewport()
+	ref.SoftWrap = l.vp.SoftWrap
+	ref.SetWidth(l.vp.Width())
+	ref.SetHeight(l.vp.Height())
+	ref.SetContentLines(l.filtered)
+	ref.GotoBottom()
+
+	if len(l.vp.lines) != len(l.filtered) {
+		t.Fatalf("vp.lines len = %d, filtered len = %d", len(l.vp.lines), len(l.filtered))
+	}
+	if l.vp.longest != ref.longest {
+		t.Fatalf("vp.longest = %d, want %d", l.vp.longest, ref.longest)
+	}
+	if got, want := l.vp.View(), ref.View(); got != want {
+		t.Fatalf("incremental trim viewport view diverged from fresh SetContentLines:\ngot:  %q\nwant: %q", got, want)
+	}
+}

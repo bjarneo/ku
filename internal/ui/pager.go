@@ -8,7 +8,6 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 )
 
 // maxLogLines caps the streamed buffer so an endless log can't grow without
@@ -38,9 +37,11 @@ type pager struct {
 	filtered []string // lines currently shown (all of them when no filter is active)
 
 	// Viewport sync. Streaming appends are pushed to the viewport in one call
-	// per batch; dirty marks a wholesale change (filter, trim, selection) that
-	// needs a full replace instead.
+	// per batch; trimmed counts front-dropped lines to remove without a full
+	// remeasure; dirty marks a wholesale change (filter, selection) that needs a
+	// full replace instead.
 	dirty    bool
+	trimmed  int
 	appended []string
 
 	// Filtering. The filter is a regular expression matched against each line;
@@ -133,13 +134,39 @@ func (p *pager) storeLine(s string) {
 	s = expandTabs(s) // tabs measure as zero width and would spill past the pane
 	p.lines = append(p.lines, s)
 	if len(p.lines) > maxLogLines {
-		// Drop a chunk, not a line: a full rebuild per arriving line at the cap
-		// is a full filter rescan plus a full viewport remeasure.
-		p.lines = p.lines[logTrimChunk:]
+		// Drop a chunk in place so the backing array is reused and dropped
+		// strings become eligible for GC immediately.
+		keep := len(p.lines) - logTrimChunk
+		copy(p.lines, p.lines[logTrimChunk:])
+		clear(p.lines[keep:])
+		p.lines = p.lines[:keep]
+		if p.re != nil {
+			p.rebuildContent()
+			return
+		}
+		// Without an active filter, mirror the front trim incrementally so the
+		// viewport reuses cached line widths instead of remeasuring the buffer.
+		if len(p.filtered) >= logTrimChunk {
+			fkeep := len(p.filtered) - logTrimChunk
+			copy(p.filtered, p.filtered[logTrimChunk:])
+			clear(p.filtered[fkeep:])
+			p.filtered = append(p.filtered[:fkeep], s)
+			p.matched = len(p.filtered)
+			if !p.selecting && !p.dirty {
+				p.trimmed += logTrimChunk
+				p.appended = append(p.appended, s)
+				if p.trimmed > len(p.vp.lines) {
+					p.dirty = true
+					p.trimmed = 0
+					p.appended = nil
+				}
+			}
+			return
+		}
 		p.rebuildContent()
 		return
 	}
-	if p.re != nil && !p.re.MatchString(ansi.Strip(s)) {
+	if p.re != nil && !p.re.MatchString(stripANSI(s)) {
 		return // filtered out: nothing changed on screen
 	}
 	p.filtered = append(p.filtered, s)
@@ -158,9 +185,15 @@ func (p *pager) syncViewport() {
 	}
 	if p.dirty {
 		p.pushContent()
-	} else if len(p.appended) > 0 {
-		p.vp.AppendLines(p.appended)
-		p.appended = nil
+	} else {
+		if p.trimmed > 0 {
+			p.vp.TrimFront(p.trimmed)
+			p.trimmed = 0
+		}
+		if len(p.appended) > 0 {
+			p.vp.AppendLines(p.appended)
+			p.appended = nil
+		}
 	}
 	p.stickToBottom()
 }
@@ -169,27 +202,11 @@ func (p *pager) syncViewport() {
 func (p *pager) pushContent() {
 	p.vp.SetContentLines(p.filtered)
 	p.dirty = false
+	p.trimmed = 0
 	p.appended = nil
 }
 
 // --- visual selection -------------------------------------------------------
-
-// wrappedHeight is how many rows a line occupies at width w, matching the
-// viewport's own soft-wrap math (see pagerViewport.wrappedRows).
-func wrappedHeight(s string, w int) int {
-	if w < 1 {
-		w = 1
-	}
-	return max(1, (ansi.StringWidth(s)+w-1)/w)
-}
-
-// visibleWidth is the wrapping width the viewport uses for a line.
-func (p *pager) visibleWidth() int {
-	if w := p.vp.Width(); w > 0 {
-		return w
-	}
-	return 1
-}
 
 // viewLines is the slice currently shown in the viewport: the frozen snapshot
 // while selecting, otherwise the live filtered lines.
@@ -213,29 +230,14 @@ func (p *pager) lineAtRow(row int) int {
 	if !p.vp.SoftWrap {
 		return clamp(off+row, 0, n-1)
 	}
-	target := off + row
-	acc, w := 0, p.visibleWidth()
-	for i, ln := range lines {
-		acc += wrappedHeight(ln, w)
-		if target < acc {
-			return i
-		}
-	}
-	return n - 1
+	_, idx, _ := p.vp.lineAtRow(max(0, off+row))
+	return clamp(idx, 0, n-1)
 }
 
 // wrappedRowOf returns the wrapped-row offset of a logical line's first row in
 // the current view, i.e. the YOffset that puts that line at the top.
 func (p *pager) wrappedRowOf(line int) int {
-	if !p.vp.SoftWrap {
-		return line
-	}
-	lines := p.viewLines()
-	acc, w := 0, p.visibleWidth()
-	for i := 0; i < line && i < len(lines); i++ {
-		acc += wrappedHeight(lines[i], w)
-	}
-	return acc
+	return p.vp.rowOfLine(line)
 }
 
 // beginSelect freezes the view on a snapshot. The wrap mode and scroll offset
@@ -330,7 +332,7 @@ func (p *pager) renderSelection() {
 		}
 		rows[i] = p.th.SelItemSel.Render(ln) // no fixed Width: avoids injected newlines
 	}
-	p.vp.SetContentLines(rows)
+	p.vp.SetStyledLines(rows)
 }
 
 // copySelection returns the marked lines as plain text (ANSI stripped).
@@ -338,7 +340,7 @@ func (p *pager) copySelection() string {
 	lo, hi := p.selRange()
 	rows := make([]string, 0, hi-lo+1)
 	for i := lo; i <= hi && i < len(p.selLines); i++ {
-		rows = append(rows, ansi.Strip(p.selLines[i]))
+		rows = append(rows, stripANSI(p.selLines[i]))
 	}
 	return strings.Join(rows, "\n")
 }
@@ -349,7 +351,7 @@ func (p *pager) copySelection() string {
 func (p *pager) copyAll() string {
 	rows := make([]string, len(p.lines))
 	for i, ln := range p.lines {
-		rows[i] = ansi.Strip(ln)
+		rows[i] = stripANSI(ln)
 	}
 	return strings.Join(rows, "\n")
 }
@@ -370,6 +372,7 @@ func (p *pager) clear() {
 // filter. Used when the line set or the filter changes.
 func (p *pager) rebuildContent() {
 	p.dirty = true
+	p.trimmed = 0
 	p.appended = nil
 	if p.re == nil {
 		// Clone so filtered doesn't alias the lines backing array; storeLine
@@ -380,7 +383,7 @@ func (p *pager) rebuildContent() {
 	}
 	p.filtered = p.filtered[:0]
 	for _, ln := range p.lines {
-		if p.re.MatchString(ansi.Strip(ln)) {
+		if p.re.MatchString(stripANSI(ln)) {
 			p.filtered = append(p.filtered, ln)
 		}
 	}

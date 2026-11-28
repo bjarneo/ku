@@ -1,14 +1,12 @@
 package ui
 
 import (
-	"slices"
 	"sort"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/x/ansi"
 )
 
 // pagerViewport is the scrollable view under the pager. It mirrors the soft
@@ -110,7 +108,7 @@ func (m *pagerViewport) ensureIndex() {
 // SetContentLines replaces the whole buffer. It measures every line, so callers
 // use AppendLines when the change is an append.
 func (m *pagerViewport) SetContentLines(lines []string) {
-	if len(lines) == 1 && ansi.StringWidth(lines[0]) == 0 {
+	if len(lines) == 1 && displayWidth(lines[0]) == 0 {
 		lines = nil // a lone empty line is no content, matching bubbles
 	}
 	m.lines = lines
@@ -121,13 +119,27 @@ func (m *pagerViewport) SetContentLines(lines []string) {
 	}
 	m.longest = 0
 	for i, s := range lines {
-		w := ansi.StringWidth(s)
+		w := displayWidth(s)
 		m.lineWidths[i] = w
 		if w > m.longest {
 			m.longest = w
 		}
 	}
 	m.rebuildPrefix()
+	if m.yOffset > m.maxYOffset() {
+		m.GotoBottom()
+	}
+}
+
+// SetStyledLines replaces the line slice when only styling (not visual widths)
+// changed, preserving the cached width and prefix index. Falls back to
+// SetContentLines if the line count differs.
+func (m *pagerViewport) SetStyledLines(lines []string) {
+	if len(lines) != len(m.lines) || len(m.lineWidths) != len(lines) {
+		m.SetContentLines(lines)
+		return
+	}
+	m.lines = lines
 	if m.yOffset > m.maxYOffset() {
 		m.GotoBottom()
 	}
@@ -141,7 +153,7 @@ func (m *pagerViewport) AppendLines(lines []string) {
 	m.ensureIndex()
 	w := m.contentWidth()
 	for _, s := range lines {
-		lw := ansi.StringWidth(s)
+		lw := displayWidth(s)
 		m.lines = append(m.lines, s)
 		m.lineWidths = append(m.lineWidths, lw)
 		if lw > m.longest {
@@ -149,6 +161,60 @@ func (m *pagerViewport) AppendLines(lines []string) {
 		}
 		m.prefix = append(m.prefix, m.prefix[len(m.prefix)-1]+wrappedRows(lw, w))
 	}
+}
+
+// TrimFront drops the oldest n lines while reusing cached line widths, avoiding
+// a full remeasure when the log buffer trims at its cap.
+func (m *pagerViewport) TrimFront(n int) {
+	if n <= 0 || len(m.lines) == 0 {
+		return
+	}
+	if n >= len(m.lines) {
+		m.SetContentLines(nil)
+		return
+	}
+	recomputeLongest := false
+	for i := range n {
+		if m.lineWidths[i] == m.longest {
+			recomputeLongest = true
+			break
+		}
+	}
+	keep := len(m.lines) - n
+	copy(m.lines, m.lines[n:])
+	clear(m.lines[keep:])
+	m.lines = m.lines[:keep]
+
+	copy(m.lineWidths, m.lineWidths[n:])
+	m.lineWidths = m.lineWidths[:keep]
+
+	if recomputeLongest {
+		m.longest = 0
+		for _, w := range m.lineWidths {
+			if w > m.longest {
+				m.longest = w
+			}
+		}
+	}
+	m.rebuildPrefix()
+	if m.yOffset > m.maxYOffset() {
+		m.GotoBottom()
+	}
+}
+
+// rowOfLine returns the wrapped-row offset of logical line i.
+func (m *pagerViewport) rowOfLine(line int) int {
+	if !m.SoftWrap {
+		return clamp(line, 0, len(m.lines))
+	}
+	m.ensureIndex()
+	if line < 0 {
+		return 0
+	}
+	if line >= len(m.lines) {
+		return m.prefix[len(m.lines)]
+	}
+	return m.prefix[line]
 }
 
 // lineAtRow converts a row offset into a total row count, the logical line at
@@ -176,11 +242,37 @@ func (m *pagerViewport) View() string {
 	if m.width == 0 || m.height == 0 {
 		return ""
 	}
-	content := lipgloss.NewStyle().
-		Width(m.width).
-		Height(m.height).
-		Render(strings.Join(m.visibleLines(), "\n"))
-	return content
+	vis := m.visibleLines()
+	rowWidths := make([]int, len(vis))
+	for i, ln := range vis {
+		w := displayWidth(ln)
+		if w > m.width {
+			// Degenerate case (e.g. a 2-cell CJK rune at width 1): defer to
+			// lipgloss so wrapping and padding match bubbles' viewport exactly.
+			return lipgloss.NewStyle().
+				Width(m.width).
+				Height(m.height).
+				Render(strings.Join(vis, "\n"))
+		}
+		rowWidths[i] = w
+	}
+	var b strings.Builder
+	b.Grow((m.width + 1) * m.height)
+	blank := strings.Repeat(" ", m.width)
+	for row := 0; row < m.height; row++ {
+		if row > 0 {
+			b.WriteByte('\n')
+		}
+		if row >= len(vis) || vis[row] == "" {
+			b.WriteString(blank)
+			continue
+		}
+		b.WriteString(vis[row])
+		if pad := m.width - rowWidths[row]; pad > 0 {
+			b.WriteString(blank[:pad])
+		}
+	}
+	return b.String()
 }
 
 // visibleLines returns the rows that should currently be shown. With soft wrap
@@ -195,31 +287,40 @@ func (m *pagerViewport) visibleLines() []string {
 	}
 	maxWidth := m.contentWidth()
 	bottom := clamp(ridx+m.height, ridx, len(m.lines))
-	lines := slices.Clone(m.lines[ridx:bottom])
+	src := m.lines[ridx:bottom]
 	if m.SoftWrap {
-		return m.softWrap(lines, maxWidth, m.height, voffset)
+		return m.softWrap(src, m.lineWidths[ridx:bottom], maxWidth, m.height, voffset)
 	}
 	if m.xOffset == 0 && m.longest <= maxWidth {
-		return lines
+		return src
 	}
-	for i := range lines {
-		lines[i] = ansi.Cut(lines[i], m.xOffset, m.xOffset+maxWidth)
+	out := make([]string, len(src))
+	for i, ln := range src {
+		out[i] = cutLine(ln, m.xOffset, m.xOffset+maxWidth)
 	}
-	return lines
+	return out
 }
 
 // softWrap expands the rows of the given lines and returns the window starting
-// at voffset. Same cut windows as bubbles' viewport.
-func (m pagerViewport) softWrap(lines []string, maxWidth, maxHeight, voffset int) []string {
-	wrapped := make([]string, 0, maxHeight)
-	for _, line := range lines {
-		lineWidth := ansi.StringWidth(line)
+// at voffset. Same cut windows as bubbles' viewport, stopping as soon as the
+// visible window is filled.
+func (m pagerViewport) softWrap(lines []string, widths []int, maxWidth, maxHeight, voffset int) []string {
+	need := voffset + maxHeight
+	wrapped := make([]string, 0, min(need, maxHeight*2))
+	for i, line := range lines {
+		lineWidth := widths[i]
 		if lineWidth <= maxWidth {
 			wrapped = append(wrapped, line)
-			continue
+		} else {
+			for idx := 0; idx < lineWidth; idx += maxWidth {
+				wrapped = append(wrapped, cutLine(line, idx, maxWidth+idx))
+				if len(wrapped) >= need {
+					break
+				}
+			}
 		}
-		for idx := 0; idx < lineWidth; idx += maxWidth {
-			wrapped = append(wrapped, ansi.Cut(line, idx, maxWidth+idx))
+		if len(wrapped) >= need {
+			break
 		}
 	}
 	if voffset >= len(wrapped) {

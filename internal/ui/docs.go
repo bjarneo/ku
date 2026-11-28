@@ -103,7 +103,12 @@ func openBrowser(raw string) error {
 	if name == "" {
 		return fmt.Errorf("no browser opener found")
 	}
-	return exec.Command(name, args...).Start()
+	cmd := exec.Command(name, args...)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 func validateDocsURL(raw string) error {

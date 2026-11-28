@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -59,8 +60,9 @@ type configLoadedMsg struct {
 }
 
 type namespacesMsg struct {
-	names []string
-	err   error
+	client *k8s.Client
+	names  []string
+	err    error
 }
 
 type containersMsg struct {
@@ -96,6 +98,7 @@ type actionDoneMsg struct {
 }
 
 type clientReadyMsg struct {
+	seq    int
 	client *k8s.Client
 	err    error
 }
@@ -103,6 +106,7 @@ type clientReadyMsg struct {
 // nodeCordonStateMsg reports whether a node is currently cordoned, so the UI can
 // open the right confirm (cordon vs uncordon) for the toggle.
 type nodeCordonStateMsg struct {
+	client   *k8s.Client
 	name     string
 	cordoned bool
 	err      error
@@ -182,7 +186,8 @@ func startupCmd(opts Options, saved savedState, hasSaved bool, keys keyMap) tea.
 			ctxName = saved.Context
 		}
 		cl, err := k8s.NewClient(ctxName, opts.Kubeconfig, opts.Impersonate)
-		if err != nil && opts.Context == "" && ctxName != "" {
+		var authErr *k8s.ExecAuthError
+		if err != nil && opts.Context == "" && ctxName != "" && !errors.As(err, &authErr) {
 			cl, err = k8s.NewClient("", opts.Kubeconfig, opts.Impersonate)
 		}
 		if err != nil {
@@ -228,16 +233,7 @@ func loadResourceCmd(cl *k8s.Client, seq int, res k8s.ResourceInfo, ns, fieldSel
 	return func() tea.Msg {
 		ctx, cancel := opCtx()
 		defer cancel()
-		tbl, err := cl.ListTable(ctx, res, ns, fieldSelector)
-		if err == nil {
-			// Best-effort live usage columns; skipped if metrics are absent.
-			switch {
-			case res.IsNodes():
-				_ = cl.AppendNodeStats(ctx, tbl)
-			case res.IsPod():
-				_ = cl.AppendPodStats(ctx, tbl, ns)
-			}
-		}
+		tbl, err := cl.ListTableWithMetrics(ctx, res, ns, fieldSelector)
 		return resourcesLoadedMsg{client: cl, seq: seq, res: res, ns: ns, tbl: tbl, err: err}
 	}
 }
@@ -319,7 +315,7 @@ func namespacesCmd(cl *k8s.Client) tea.Cmd {
 		ctx, cancel := opCtx()
 		defer cancel()
 		names, err := cl.Namespaces(ctx)
-		return namespacesMsg{names: names, err: err}
+		return namespacesMsg{client: cl, names: names, err: err}
 	}
 }
 
@@ -404,7 +400,7 @@ func nodeCordonStateCmd(cl *k8s.Client, name string) tea.Cmd {
 		ctx, cancel := opCtx()
 		defer cancel()
 		cordoned, err := cl.NodeCordoned(ctx, name)
-		return nodeCordonStateMsg{name: name, cordoned: cordoned, err: err}
+		return nodeCordonStateMsg{client: cl, name: name, cordoned: cordoned, err: err}
 	}
 }
 
@@ -445,10 +441,10 @@ func drainCmd(cl *k8s.Client, name string) tea.Cmd {
 // switchContextCmd rebuilds the client for another context. It carries the
 // impersonation forward, so switching context does not silently drop the
 // identity the session was started with.
-func switchContextCmd(name, kubeconfig string, imp k8s.Impersonation) tea.Cmd {
+func switchContextCmd(seq int, name, kubeconfig string, imp k8s.Impersonation) tea.Cmd {
 	return func() tea.Msg {
 		cl, err := k8s.NewClient(name, kubeconfig, imp)
-		return clientReadyMsg{client: cl, err: err}
+		return clientReadyMsg{seq: seq, client: cl, err: err}
 	}
 }
 
@@ -467,6 +463,7 @@ func prepareEditCmd(cl *k8s.Client, res k8s.ResourceInfo, ns, name string) tea.C
 		}
 		if _, err := f.WriteString(y); err != nil {
 			f.Close()
+			os.Remove(f.Name())
 			return editReadyMsg{client: cl, err: err}
 		}
 		f.Close()

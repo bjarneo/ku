@@ -60,6 +60,9 @@ func Run(opts Options) error {
 	app.readOnly = !opts.Edit
 	app.spin = newSpinner(th)
 
+	// Suppress client-go klog stderr output before Bubble Tea takes over the screen.
+	k8s.SilenceLogs()
+
 	m, err := tea.NewProgram(app).Run()
 	if err != nil {
 		return err

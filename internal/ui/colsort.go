@@ -104,26 +104,41 @@ func sortVal(s string) (float64, bool) {
 
 // parseAge converts a Kubernetes age like "5d", "2y64d", or "1h30m" to seconds.
 func parseAge(s string) (float64, bool) {
-	units := map[byte]float64{'s': 1, 'm': 60, 'h': 3600, 'd': 86400, 'y': 31536000}
 	var total float64
-	var num strings.Builder
+	num := 0
+	hasDigits := false
 	matched := false
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c >= '0' && c <= '9' {
-			num.WriteByte(c)
+			num = num*10 + int(c-'0')
+			hasDigits = true
 			continue
 		}
-		mult, ok := units[c]
-		if !ok || num.Len() == 0 {
+		if !hasDigits {
 			return 0, false
 		}
-		n, _ := strconv.Atoi(num.String())
-		total += float64(n) * mult
-		num.Reset()
+		var mult float64
+		switch c {
+		case 's':
+			mult = 1
+		case 'm':
+			mult = 60
+		case 'h':
+			mult = 3600
+		case 'd':
+			mult = 86400
+		case 'y':
+			mult = 31536000
+		default:
+			return 0, false
+		}
+		total += float64(num) * mult
+		num = 0
+		hasDigits = false
 		matched = true
 	}
-	if num.Len() > 0 { // trailing digits with no unit: not an age
+	if hasDigits { // trailing digits with no unit: not an age
 		return 0, false
 	}
 	return total, matched
