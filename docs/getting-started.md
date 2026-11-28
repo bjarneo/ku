@@ -14,6 +14,12 @@ Or install with Go:
 go install github.com/bjarneo/ku@latest
 ```
 
+Or install with Homebrew:
+
+```bash
+brew install ku
+```
+
 Or build from a clone:
 
 ```
