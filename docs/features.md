@@ -91,7 +91,9 @@ name.
 ## Logs
 
 `l` on a pod streams logs live in an overlay, starting with the last 1000 lines
-(it prompts for the container when there are several). Containers with a previous
+(it prompts for the container when there are several). `L` on a Deployment,
+StatefulSet, DaemonSet, or Job aggregates live logs across all matching pods and
+containers, prefixed by `pod/container |`. Containers with a previous
 terminated instance are marked in the picker. Press `p` in the log view to switch
 between the current and previous instance. Previous logs are a finite 1000-line
 snapshot and do not follow.

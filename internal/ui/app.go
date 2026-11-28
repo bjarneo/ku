@@ -1149,7 +1149,7 @@ func (a App) updateLogs(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, a.keys.Timestamps):
 		ts := !a.logs.timestamps
 		if a.logs.deploy != "" {
-			return a.startDeploymentLogs(a.logs.ns, a.logs.deploy, a.logs.targets, ts)
+			return a.startDeploymentLogs(a.logs.workloadKind, a.logs.ns, a.logs.deploy, a.logs.targets, ts)
 		}
 		if a.logs.pod != "" {
 			return a.startPodLogs(a.logs.ns, a.logs.pod, a.logs.cont, a.logs.previousAvailable, a.logs.mode, ts)
@@ -1556,8 +1556,8 @@ func (a App) openDeploymentLogsTarget(t target) (tea.Model, tea.Cmd) {
 	if t.name == "" {
 		return a, nil
 	}
-	if !t.res.IsDeployment() {
-		a.setStatus("logs: switch to deployments first", true)
+	if !t.res.SupportsWorkloadLogs() {
+		a.setStatus("logs: switch to deployments, statefulsets, daemonsets, or jobs first", true)
 		return a, nil
 	}
 	ns := t.ns
@@ -1565,13 +1565,13 @@ func (a App) openDeploymentLogsTarget(t target) (tea.Model, tea.Cmd) {
 		ns = a.namespace
 	}
 	if ns == "" {
-		a.setStatus("logs: deployment namespace unavailable", true)
+		a.setStatus("logs: workload namespace unavailable", true)
 		return a, nil
 	}
 	a.logTarget = target{res: t.res, ns: ns, name: t.name}
 	a.setStatus("loading logs for "+qualified(ns, t.name), false)
 	a.lookupSeq++
-	return a, deploymentLogsCmd(a.client, a.lookupSeq, a.screen, ns, t.name)
+	return a, deploymentLogsCmd(a.client, a.lookupSeq, a.screen, t.res, ns, t.name)
 }
 
 func (a App) openShellOrScale() (tea.Model, tea.Cmd) {
@@ -1712,7 +1712,7 @@ func (a App) handleServicePorts(m servicePortsMsg) (tea.Model, tea.Cmd) {
 
 func (a App) handleDeploymentLogs(m deploymentLogsMsg) (tea.Model, tea.Cmd) {
 	if m.client != a.client || m.seq != a.lookupSeq || m.source != a.screen || a.overlay != overlayNone ||
-		m.ns != a.logTarget.ns || m.name != a.logTarget.name || !a.logTarget.res.IsDeployment() {
+		m.ns != a.logTarget.ns || m.name != a.logTarget.name || !a.logTarget.res.SupportsWorkloadLogs() {
 		return a, nil
 	}
 	a.lookupSeq++
@@ -1721,10 +1721,21 @@ func (a App) handleDeploymentLogs(m deploymentLogsMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 	if len(m.targets) == 0 {
-		a.setStatus("logs: no pods found for deployment "+m.name, true)
+		a.setStatus("logs: no pods found for "+m.name, true)
 		return a, nil
 	}
-	return a.startDeploymentLogs(m.ns, m.name, m.targets, false)
+	kind := workloadKindLabel(a.logTarget.res)
+	return a.startDeploymentLogs(kind, m.ns, m.name, m.targets, false)
+}
+
+func workloadKindLabel(res k8s.ResourceInfo) string {
+	if res.Singular != "" {
+		return strings.ToLower(res.Singular)
+	}
+	if res.Kind != "" {
+		return strings.ToLower(res.Kind)
+	}
+	return strings.TrimSuffix(res.Resource, "s")
 }
 
 // applyLogEvent folds one stream event into the log view without syncing the
@@ -1779,18 +1790,22 @@ func (a App) startPodLogs(ns, pod, container string, previousAvailable bool, mod
 	return a, waitForLog(ch, a.logs.done, sess)
 }
 
-func (a App) startDeploymentLogs(ns, deployment string, targets []k8s.LogTarget, timestamps bool) (tea.Model, tea.Cmd) {
+func (a App) startDeploymentLogs(kind, ns, deployment string, targets []k8s.LogTarget, timestamps bool) (tea.Model, tea.Cmd) {
 	a.logs.stop()
 	a.logSession++
 	sess := a.logSession
+	if kind == "" {
+		kind = "deployment"
+	}
 
 	a.logs = newLogView(a.theme)
 	a.logs.session = sess
 	a.logs.streams = len(targets)
 	a.logs.ns, a.logs.deploy = ns, deployment
+	a.logs.workloadKind = kind
 	a.logs.targets = append([]k8s.LogTarget(nil), targets...)
 	a.logs.timestamps = timestamps
-	a.logs.title = "deployment/" + deployment + " › all logs"
+	a.logs.title = kind + "/" + deployment + " › all logs"
 	a.logs.setSize(paneContentWidth(a.width), paneContentHeight(a.bodyH()))
 
 	ch := make(chan logEvent, 256)
@@ -2357,8 +2372,8 @@ func (a App) openPalette() (tea.Model, tea.Cmd) {
 		if writes && a.res.IsService() {
 			items = append(items, selItem{title: "Port-forward service", desc: "p", id: "act:portforward"})
 		}
-		if a.res.IsDeployment() {
-			items = append(items, selItem{title: "Follow deployment logs", desc: "L", id: "act:deploylogs"})
+		if a.res.SupportsWorkloadLogs() {
+			items = append(items, selItem{title: "Follow " + workloadKindLabel(a.res) + " logs", desc: "L", id: "act:deploylogs"})
 		}
 		if a.res.IsNodes() {
 			items = append(items, selItem{title: "Pods on node", desc: "P", id: "act:nodepods"})
@@ -3002,7 +3017,7 @@ func (a App) hints() []hint {
 	switch a.screen {
 	case screenConfig:
 		h := []hint{{"↑↓", "scroll"}, {"d", "describe"}}
-		if a.configTarget.res.IsDeployment() {
+		if a.configTarget.res.SupportsWorkloadLogs() {
 			h = append(h, hint{"L", "all logs"})
 		}
 		if !a.readOnly && (a.configTarget.res.IsService() || a.configTarget.res.IsPod()) {
@@ -3018,7 +3033,7 @@ func (a App) hints() []hint {
 		return append(h, editModeHint, hint{"O", "docs"}, hint{"esc", "back"})
 	case screenDetail:
 		h := []hint{{"↑↓", "scroll"}, {"enter", "config"}}
-		if a.detailTarget.res.IsDeployment() {
+		if a.detailTarget.res.SupportsWorkloadLogs() {
 			h = append(h, hint{"L", "all logs"})
 		}
 		if !a.readOnly && (a.detailTarget.res.IsService() || a.detailTarget.res.IsPod()) {
@@ -3070,8 +3085,6 @@ func (a App) hints() []hint {
 		if writes {
 			h = append(h, hint{"s", "shell"}, hint{"p", "port-forward"})
 		}
-	case a.res.IsDeployment():
-		h = append(h, hint{"L", "all logs"})
 	case a.res.IsService():
 		if writes {
 			h = append(h, hint{"p", "port-forward"})
@@ -3085,6 +3098,9 @@ func (a App) hints() []hint {
 		if writes {
 			h = append(h, hint{"s", "scale"})
 		}
+	}
+	if a.res.SupportsWorkloadLogs() {
+		h = append(h, hint{"L", "all logs"})
 	}
 	if a.res.HasPodSelector() {
 		h = append(h, hint{"P", "pods"})

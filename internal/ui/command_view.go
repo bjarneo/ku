@@ -138,7 +138,11 @@ func (a App) kubectlLogsCommand() string {
 		args = append(args, "-n", a.logs.ns)
 	}
 	if a.logs.deploy != "" {
-		args = append(args, "deployment/"+a.logs.deploy, "--all-pods", "--all-containers", "--prefix")
+		kind := a.logs.workloadKind
+		if kind == "" {
+			kind = "deployment"
+		}
+		args = append(args, kind+"/"+a.logs.deploy, "--all-pods", "--all-containers", "--prefix")
 	} else {
 		args = append(args, a.logs.pod)
 		if a.logs.cont != "" {

@@ -43,22 +43,56 @@ func (c *Client) PodContainers(ctx context.Context, namespace, pod string) ([]Po
 
 // DeploymentLogTargets returns every pod/container selected by a Deployment.
 func (c *Client) DeploymentLogTargets(ctx context.Context, namespace, name string) ([]LogTarget, error) {
-	dep, err := c.clientset.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return nil, err
+	return c.WorkloadLogTargets(ctx, ResourceInfo{Group: "apps", Resource: "deployments", Kind: "Deployment", Namespaced: true}, namespace, name)
+}
+
+// WorkloadLogTargets returns every pod/container selected by a Deployment,
+// StatefulSet, DaemonSet, or Job.
+func (c *Client) WorkloadLogTargets(ctx context.Context, res ResourceInfo, namespace, name string) ([]LogTarget, error) {
+	var ls *metav1.LabelSelector
+	switch res.Resource {
+	case "deployments":
+		obj, err := c.clientset.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, err
+		}
+		ls = obj.Spec.Selector
+	case "statefulsets":
+		obj, err := c.clientset.AppsV1().StatefulSets(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, err
+		}
+		ls = obj.Spec.Selector
+	case "daemonsets":
+		obj, err := c.clientset.AppsV1().DaemonSets(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, err
+		}
+		ls = obj.Spec.Selector
+	case "jobs":
+		obj, err := c.clientset.BatchV1().Jobs(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, err
+		}
+		ls = obj.Spec.Selector
+	default:
+		return nil, fmt.Errorf("workload logs unsupported for %s", res.Resource)
 	}
-	if dep.Spec.Selector == nil {
-		return nil, fmt.Errorf("deployment %q has no selector", name)
+	if ls == nil {
+		return nil, fmt.Errorf("%s %q has no selector", res.Resource, name)
 	}
-	selector, err := metav1.LabelSelectorAsSelector(dep.Spec.Selector)
+	selector, err := metav1.LabelSelectorAsSelector(ls)
 	if err != nil {
-		return nil, fmt.Errorf("deployment selector: %w", err)
+		return nil, fmt.Errorf("selector: %w", err)
 	}
 	if selector.Empty() {
-		return nil, fmt.Errorf("deployment %q has empty selector", name)
+		return nil, fmt.Errorf("%s %q has empty selector", res.Resource, name)
 	}
+	return c.logTargetsForSelector(ctx, namespace, selector.String())
+}
 
-	pods, err := c.clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
+func (c *Client) logTargetsForSelector(ctx context.Context, namespace, labelSelector string) ([]LogTarget, error) {
+	pods, err := c.clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: labelSelector})
 	if err != nil {
 		return nil, err
 	}

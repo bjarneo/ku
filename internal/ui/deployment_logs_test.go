@@ -54,8 +54,36 @@ func TestDeploymentLogsKeyRequiresDeployment(t *testing.T) {
 	if cmd != nil {
 		t.Fatal("non-deployment logs key returned command")
 	}
-	if got.status != "logs: switch to deployments first" || !got.statusErr {
-		t.Fatalf("status = %q err=%t, want deployment error", got.status, got.statusErr)
+	if got.status != "logs: switch to deployments, statefulsets, daemonsets, or jobs first" || !got.statusErr {
+		t.Fatalf("status = %q err=%t, want workload error", got.status, got.statusErr)
+	}
+}
+
+func TestWorkloadLogsKeyStartsLookupForStatefulSet(t *testing.T) {
+	th := PickTheme("ansi")
+	stsRes := k8s.ResourceInfo{Group: "apps", Resource: "statefulsets", Kind: "StatefulSet", Singular: "statefulset", Namespaced: true}
+	app := App{
+		client:    &k8s.Client{},
+		theme:     th,
+		keys:      defaultKeys(),
+		screen:    screenTable,
+		res:       stsRes,
+		namespace: "default",
+		focus:     focusMain,
+		table:     newTableView(th),
+	}
+	app.table.setData(&k8s.Table{
+		Columns: []k8s.Column{{Name: "Name"}},
+		Rows:    []k8s.Row{{Namespace: "default", Name: "db", Cells: []string{"db"}}},
+	})
+
+	model, cmd := app.updateMainKeys(mkKey("L"))
+	got := model.(App)
+	if cmd == nil {
+		t.Fatal("L on statefulset returned nil command")
+	}
+	if got.logTarget.res.Resource != "statefulsets" || got.logTarget.name != "db" {
+		t.Fatalf("logTarget = %+v, want statefulset db", got.logTarget)
 	}
 }
 

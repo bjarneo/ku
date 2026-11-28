@@ -53,11 +53,11 @@ type keyMap struct {
 	Previous   key.Binding
 	Timestamps key.Binding
 	Wrap       key.Binding
-	Select   key.Binding
-	Mark     key.Binding
-	Copy     key.Binding
-	CopyAll  key.Binding
-	Clear    key.Binding
+	Select     key.Binding
+	Mark       key.Binding
+	Copy       key.Binding
+	CopyAll    key.Binding
+	Clear      key.Binding
 
 	// global
 	Help key.Binding
@@ -90,7 +90,7 @@ func defaultKeys() keyMap {
 		Cordon:      key.NewBinding(key.WithKeys("K"), key.WithHelp("K", "cordon node")),
 		Drain:       key.NewBinding(key.WithKeys("D"), key.WithHelp("D", "drain node")),
 		Docs:        key.NewBinding(key.WithKeys("O"), key.WithHelp("O", "open docs")),
-		DeployLogs:  key.NewBinding(key.WithKeys("L"), key.WithHelp("L", "deployment logs")),
+		DeployLogs:  key.NewBinding(key.WithKeys("L"), key.WithHelp("L", "workload logs")),
 		Node:        key.NewBinding(key.WithKeys("N"), key.WithHelp("N", "pod's node")),
 		NodePods:    key.NewBinding(key.WithKeys("P"), key.WithHelp("P", "related pods")),
 
@@ -111,11 +111,11 @@ func defaultKeys() keyMap {
 		Previous:   key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "previous logs")),
 		Timestamps: key.NewBinding(key.WithKeys("T"), key.WithHelp("T", "timestamps")),
 		Wrap:       key.NewBinding(key.WithKeys("w", "ctrl+w"), key.WithHelp("w/^w", "wrap lines")),
-		Select:   key.NewBinding(key.WithKeys("v"), key.WithHelp("v", "select lines")),
-		Mark:     key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "mark")),
-		Copy:     key.NewBinding(key.WithKeys("y"), key.WithHelp("y", "copy selection")),
-		CopyAll:  key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "copy all")),
-		Clear:    key.NewBinding(key.WithKeys("ctrl+l"), key.WithHelp("^l", "clear")),
+		Select:     key.NewBinding(key.WithKeys("v"), key.WithHelp("v", "select lines")),
+		Mark:       key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "mark")),
+		Copy:       key.NewBinding(key.WithKeys("y"), key.WithHelp("y", "copy selection")),
+		CopyAll:    key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "copy all")),
+		Clear:      key.NewBinding(key.WithKeys("ctrl+l"), key.WithHelp("^l", "clear")),
 
 		Help: key.NewBinding(key.WithKeys("?"), key.WithHelp("?", "help")),
 		Back: key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "back")),

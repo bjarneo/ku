@@ -20,6 +20,7 @@ type logView struct {
 	pod               string
 	cont              string
 	deploy            string
+	workloadKind      string
 	targets           []k8s.LogTarget
 	mode              k8s.LogMode
 	timestamps        bool

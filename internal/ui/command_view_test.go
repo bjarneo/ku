@@ -105,6 +105,23 @@ func TestKubectlDeploymentLogsCommand(t *testing.T) {
 	}
 }
 
+func TestKubectlStatefulSetLogsCommand(t *testing.T) {
+	app := App{
+		client: &k8s.Client{ContextName: "kind-ku-demo"},
+		logs: logView{
+			ns:           "ku-demo",
+			deploy:       "db",
+			workloadKind: "statefulset",
+		},
+	}
+
+	got := app.kubectlLogsCommand()
+	want := "kubectl --context kind-ku-demo logs -n ku-demo statefulset/db --all-pods --all-containers --prefix --tail 1000 -f"
+	if got != want {
+		t.Fatalf("kubectlLogsCommand() = %q; want %q", got, want)
+	}
+}
+
 func TestShellJoinQuotesUnsafeArgs(t *testing.T) {
 	got := shellJoin([]string{"kubectl", "--context", "team cluster", "get", "pods"})
 	if !strings.Contains(got, "'team cluster'") {

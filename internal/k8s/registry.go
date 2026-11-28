@@ -88,6 +88,18 @@ func (r ResourceInfo) IsNodes() bool {
 	return r.Group == "" && r.Resource == "nodes"
 }
 
+// SupportsWorkloadLogs reports whether the resource owns pods whose logs can
+// be aggregated together (Deployments, StatefulSets, DaemonSets, and Jobs).
+func (r ResourceInfo) SupportsWorkloadLogs() bool {
+	switch r.Resource {
+	case "deployments", "statefulsets", "daemonsets":
+		return r.Group == "" || r.Group == "apps"
+	case "jobs":
+		return r.Group == "batch"
+	}
+	return false
+}
+
 // HasPodSelector reports whether objects of this kind select pods via
 // spec.selector (workloads, Jobs, and Services).
 func (r ResourceInfo) HasPodSelector() bool {

@@ -81,6 +81,7 @@ type deploymentLogsMsg struct {
 	client   *k8s.Client
 	seq      int
 	source   screen
+	res      k8s.ResourceInfo
 	ns, name string
 	targets  []k8s.LogTarget
 	err      error
@@ -373,12 +374,12 @@ func containersCmd(cl *k8s.Client, seq int, source screen, ns, pod string, forEx
 	}
 }
 
-func deploymentLogsCmd(cl *k8s.Client, seq int, source screen, ns, name string) tea.Cmd {
+func deploymentLogsCmd(cl *k8s.Client, seq int, source screen, res k8s.ResourceInfo, ns, name string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := opCtx()
 		defer cancel()
-		targets, err := cl.DeploymentLogTargets(ctx, ns, name)
-		return deploymentLogsMsg{client: cl, seq: seq, source: source, ns: ns, name: name, targets: targets, err: err}
+		targets, err := cl.WorkloadLogTargets(ctx, res, ns, name)
+		return deploymentLogsMsg{client: cl, seq: seq, source: source, res: res, ns: ns, name: name, targets: targets, err: err}
 	}
 }
 
