@@ -78,9 +78,7 @@ func (c *Client) ClusterStats(ctx context.Context) (*ClusterOverview, error) {
 	}
 
 	run(func() {
-		if v, err := c.disco.ServerVersion(); err == nil {
-			o.Version = v.GitVersion
-		}
+		o.Version = c.cachedServerVersion()
 	})
 
 	run(func() {
@@ -138,13 +136,8 @@ func (c *Client) ClusterStats(ctx context.Context) (*ClusterOverview, error) {
 			}
 			// A crashlooping or image-pull-failing pod still reports Running, so
 			// look at container statuses to find what is actually broken.
-			for _, cs := range p.Status.ContainerStatuses {
-				if w := cs.State.Waiting; w != nil {
-					switch w.Reason {
-					case "CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull":
-						o.PodCrashLoop++
-					}
-				}
+			if podCrashLooping(p) {
+				o.PodCrashLoop++
 			}
 			if p.Status.Phase == corev1.PodRunning && !podReady(p) {
 				o.PodNotReady++
@@ -240,6 +233,40 @@ func nodeIssues(n *corev1.Node) []string {
 	return out
 }
 
+func podCrashLooping(p *corev1.Pod) bool {
+	for _, list := range [][]corev1.ContainerStatus{p.Status.InitContainerStatuses, p.Status.ContainerStatuses} {
+		for _, cs := range list {
+			if w := cs.State.Waiting; w != nil {
+				switch w.Reason {
+				case "CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull":
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (c *Client) cachedServerVersion() string {
+	c.versionMu.Lock()
+	ver := c.serverVersion
+	c.versionMu.Unlock()
+	if ver != "" {
+		return ver
+	}
+	if c.disco == nil {
+		return ""
+	}
+	v, err := c.disco.ServerVersion()
+	if err != nil || v == nil {
+		return ""
+	}
+	c.versionMu.Lock()
+	c.serverVersion = v.GitVersion
+	c.versionMu.Unlock()
+	return v.GitVersion
+}
+
 func podReady(p *corev1.Pod) bool {
 	for _, c := range p.Status.Conditions {
 		if c.Type == corev1.PodReady {
@@ -309,6 +336,9 @@ func ageString(t time.Time) string {
 		return "-"
 	}
 	d := time.Since(t)
+	if d < 0 {
+		d = 0
+	}
 	switch {
 	case d < time.Minute:
 		return fmt.Sprintf("%ds", int(d.Seconds()))

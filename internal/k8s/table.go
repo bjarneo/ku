@@ -39,9 +39,16 @@ type Table struct {
 const tableAccept = "application/json;as=Table;v=v1;g=meta.k8s.io," +
 	"application/json;as=Table;v=v1beta1;g=meta.k8s.io"
 
-// restClientFor builds a REST client bound to a specific group/version so we
-// can request the Table representation for an arbitrary resource.
+// restClientFor returns a cached REST client bound to a specific group/version
+// sharing the Client's pooled http.Client.
 func (c *Client) restClientFor(gv schema.GroupVersion) (rest.Interface, error) {
+	c.restMu.RLock()
+	rc, ok := c.restClients[gv]
+	c.restMu.RUnlock()
+	if ok {
+		return rc, nil
+	}
+
 	cfg := rest.CopyConfig(c.restConfig)
 	cfg.GroupVersion = &gv
 	if gv.Group == "" {
@@ -50,7 +57,28 @@ func (c *Client) restClientFor(gv schema.GroupVersion) (rest.Interface, error) {
 		cfg.APIPath = "/apis"
 	}
 	cfg.NegotiatedSerializer = scheme.Codecs.WithoutConversion()
-	return rest.RESTClientFor(cfg)
+
+	var err error
+	if c.httpClient != nil {
+		rc, err = rest.RESTClientForConfigAndClient(cfg, c.httpClient)
+	} else {
+		rc, err = rest.RESTClientFor(cfg)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	c.restMu.Lock()
+	if c.restClients == nil {
+		c.restClients = make(map[schema.GroupVersion]rest.Interface)
+	}
+	if existing, exists := c.restClients[gv]; exists {
+		c.restMu.Unlock()
+		return existing, nil
+	}
+	c.restClients[gv] = rc
+	c.restMu.Unlock()
+	return rc, nil
 }
 
 // ListTable fetches a resource list as a server-printed table. When namespace
@@ -100,8 +128,25 @@ func decodeTable(raw []byte, resource string) (*metav1.Table, error) {
 	return &mt, nil
 }
 
+// rowMeta extracts only metadata.name and metadata.namespace from a Table row's
+// PartialObjectMetadata without allocating maps for labels, annotations, or
+// managedFields.
+type rowMeta struct {
+	Metadata struct {
+		Name      string `json:"name"`
+		Namespace string `json:"namespace"`
+	} `json:"metadata"`
+}
+
 func convertTable(mt *metav1.Table, res ResourceInfo, showNS bool) *Table {
-	t := &Table{}
+	colsCap := len(mt.ColumnDefinitions)
+	if showNS {
+		colsCap++
+	}
+	t := &Table{
+		Columns: make([]Column, 0, colsCap),
+		Rows:    make([]Row, 0, len(mt.Rows)),
+	}
 
 	if showNS {
 		t.Columns = append(t.Columns, Column{Name: "NAMESPACE"})
@@ -123,10 +168,10 @@ func convertTable(mt *metav1.Table, res ResourceInfo, showNS bool) *Table {
 		r := &mt.Rows[i]
 		var name, ns string
 		if len(r.Object.Raw) > 0 {
-			var pom metav1.PartialObjectMetadata
-			if json.Unmarshal(r.Object.Raw, &pom) == nil {
-				name = pom.Name
-				ns = pom.Namespace
+			var meta rowMeta
+			if json.Unmarshal(r.Object.Raw, &meta) == nil {
+				name = meta.Metadata.Name
+				ns = meta.Metadata.Namespace
 			}
 		}
 

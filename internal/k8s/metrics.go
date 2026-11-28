@@ -3,13 +3,21 @@ package k8s
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
+
+const metricsUnavailableTTL = 60 * time.Second
+
+var errMetricsUnavailable = errors.New("metrics API unavailable")
 
 type nodeUsage struct {
 	cpuMilli int64
@@ -22,19 +30,115 @@ type PodUsage struct {
 	MemUsedBytes int64
 }
 
+func (c *Client) metricsSkipped() bool {
+	c.metricsMu.Lock()
+	until := c.metricsDownUntil
+	c.metricsMu.Unlock()
+	return !until.IsZero() && time.Now().Before(until)
+}
+
+func (c *Client) recordMetricsErr(err error) {
+	if err == nil {
+		c.metricsMu.Lock()
+		c.metricsDownUntil = time.Time{}
+		c.metricsMu.Unlock()
+		return
+	}
+	if apierrors.IsNotFound(err) || apierrors.IsServiceUnavailable(err) {
+		c.metricsMu.Lock()
+		c.metricsDownUntil = time.Now().Add(metricsUnavailableTTL)
+		c.metricsMu.Unlock()
+	}
+}
+
+// ListTableWithMetrics fetches a resource table and, for pods and nodes,
+// fetches live metrics concurrently so refresh latency is one round-trip
+// instead of two or three sequential ones. Metrics remain best-effort.
+func (c *Client) ListTableWithMetrics(ctx context.Context, res ResourceInfo, namespace, fieldSelector string) (*Table, error) {
+	if (!res.IsPod() && !res.IsNodes()) || c.metricsSkipped() {
+		return c.ListTable(ctx, res, namespace, fieldSelector)
+	}
+
+	var (
+		tbl    *Table
+		tblErr error
+		pUsage map[string]nodeUsage
+		pErr   error
+		nUsage map[string]nodeUsage
+		nErr   error
+		nAlloc map[string]nodeUsage
+		wg     sync.WaitGroup
+	)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		tbl, tblErr = c.ListTable(ctx, res, namespace, fieldSelector)
+	}()
+
+	if res.IsPod() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pUsage, pErr = c.podUsage(ctx, namespace)
+		}()
+	} else {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			nUsage, nErr = c.nodeUsage(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			nAlloc = c.nodeAllocatable(ctx)
+		}()
+	}
+
+	wg.Wait()
+	if tblErr != nil {
+		return nil, tblErr
+	}
+	if res.IsPod() {
+		if pErr == nil && len(pUsage) > 0 {
+			appendPodUsage(tbl, pUsage)
+		}
+	} else if nErr == nil && len(nUsage) > 0 {
+		appendNodeUsage(tbl, nUsage, nAlloc)
+	}
+	return tbl, nil
+}
+
 // AppendNodeStats augments a nodes table with live CPU and memory usage from
 // the metrics API (metrics.k8s.io). It is best-effort: if metrics are
 // unavailable it returns an error and leaves the table unchanged.
 func (c *Client) AppendNodeStats(ctx context.Context, t *Table) error {
-	usage, err := c.nodeUsage(ctx)
+	var (
+		usage map[string]nodeUsage
+		err   error
+		alloc map[string]nodeUsage
+		wg    sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		usage, err = c.nodeUsage(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		alloc = c.nodeAllocatable(ctx)
+	}()
+	wg.Wait()
 	if err != nil {
 		return err
 	}
 	if len(usage) == 0 {
 		return fmt.Errorf("no node metrics")
 	}
-	alloc := c.nodeAllocatable(ctx) // best-effort, for percentages
+	appendNodeUsage(t, usage, alloc)
+	return nil
+}
 
+func appendNodeUsage(t *Table, usage, alloc map[string]nodeUsage) {
 	t.Columns = append(t.Columns,
 		Column{Name: "CPU"}, Column{Name: "CPU%"},
 		Column{Name: "MEM"}, Column{Name: "MEM%"})
@@ -60,7 +164,6 @@ func (c *Client) AppendNodeStats(ctx context.Context, t *Table) error {
 			fmt.Sprintf("%dMi", u.memBytes/(1024*1024)),
 			memPct)
 	}
-	return nil
 }
 
 // AppendPodStats augments a pods table with live CPU and memory usage (summed
@@ -75,6 +178,11 @@ func (c *Client) AppendPodStats(ctx context.Context, t *Table, namespace string)
 	if len(usage) == 0 {
 		return fmt.Errorf("no pod metrics")
 	}
+	appendPodUsage(t, usage)
+	return nil
+}
+
+func appendPodUsage(t *Table, usage map[string]nodeUsage) {
 	t.Columns = append(t.Columns, Column{Name: "CPU"}, Column{Name: "MEM"})
 	for i := range t.Rows {
 		u, ok := usage[t.Rows[i].Namespace+"/"+t.Rows[i].Name]
@@ -86,23 +194,52 @@ func (c *Client) AppendPodStats(ctx context.Context, t *Table, namespace string)
 			fmt.Sprintf("%dm", u.cpuMilli),
 			fmt.Sprintf("%dMi", u.memBytes/(1024*1024)))
 	}
-	return nil
 }
 
 // PodUsage fetches live CPU and memory usage for one pod from metrics.k8s.io.
 func (c *Client) PodUsage(ctx context.Context, namespace, pod string) (PodUsage, error) {
-	usage, err := c.podUsage(ctx, namespace)
+	if c.metricsSkipped() {
+		return PodUsage{}, errMetricsUnavailable
+	}
+	gv := schema.GroupVersion{Group: "metrics.k8s.io", Version: "v1beta1"}
+	rc, err := c.restClientFor(gv)
 	if err != nil {
 		return PodUsage{}, err
 	}
-	u, ok := usage[namespace+"/"+pod]
-	if !ok {
-		return PodUsage{}, fmt.Errorf("pod metrics not found")
+	raw, err := rc.Get().Resource("pods").Namespace(namespace).Name(pod).Do(ctx).Raw()
+	if err != nil {
+		if apierrors.IsServiceUnavailable(err) {
+			c.recordMetricsErr(err)
+		}
+		return PodUsage{}, err
 	}
-	return PodUsage{CPUUsedMilli: u.cpuMilli, MemUsedBytes: u.memBytes}, nil
+	var item struct {
+		Containers []struct {
+			Usage struct {
+				CPU    string `json:"cpu"`
+				Memory string `json:"memory"`
+			} `json:"usage"`
+		} `json:"containers"`
+	}
+	if err := json.Unmarshal(raw, &item); err != nil {
+		return PodUsage{}, err
+	}
+	var u PodUsage
+	for _, ct := range item.Containers {
+		if q, err := resource.ParseQuantity(ct.Usage.CPU); err == nil {
+			u.CPUUsedMilli += q.MilliValue()
+		}
+		if q, err := resource.ParseQuantity(ct.Usage.Memory); err == nil {
+			u.MemUsedBytes += q.Value()
+		}
+	}
+	return u, nil
 }
 
 func (c *Client) podUsage(ctx context.Context, namespace string) (map[string]nodeUsage, error) {
+	if c.metricsSkipped() {
+		return nil, errMetricsUnavailable
+	}
 	gv := schema.GroupVersion{Group: "metrics.k8s.io", Version: "v1beta1"}
 	rc, err := c.restClientFor(gv)
 	if err != nil {
@@ -114,8 +251,10 @@ func (c *Client) podUsage(ctx context.Context, namespace string) (map[string]nod
 	}
 	raw, err := req.Do(ctx).Raw()
 	if err != nil {
+		c.recordMetricsErr(err)
 		return nil, err
 	}
+	c.recordMetricsErr(nil)
 	var list struct {
 		Items []struct {
 			Metadata struct {
@@ -150,6 +289,9 @@ func (c *Client) podUsage(ctx context.Context, namespace string) (map[string]nod
 }
 
 func (c *Client) nodeUsage(ctx context.Context) (map[string]nodeUsage, error) {
+	if c.metricsSkipped() {
+		return nil, errMetricsUnavailable
+	}
 	gv := schema.GroupVersion{Group: "metrics.k8s.io", Version: "v1beta1"}
 	rc, err := c.restClientFor(gv)
 	if err != nil {
@@ -157,8 +299,10 @@ func (c *Client) nodeUsage(ctx context.Context) (map[string]nodeUsage, error) {
 	}
 	raw, err := rc.Get().Resource("nodes").Do(ctx).Raw()
 	if err != nil {
+		c.recordMetricsErr(err)
 		return nil, err
 	}
+	c.recordMetricsErr(nil)
 	var list struct {
 		Items []struct {
 			Metadata struct {

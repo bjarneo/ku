@@ -4,11 +4,16 @@
 package k8s
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"sort"
+	"sync"
+	"time"
 
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -35,9 +40,20 @@ type Client struct {
 	DiscoveryWarning string
 
 	restConfig *rest.Config
+	httpClient *http.Client
+	execAuth   *execAuthenticator
 	clientset  kubernetes.Interface
 	dynamic    dynamic.Interface
 	disco      discovery.DiscoveryInterface
+
+	restMu      sync.RWMutex
+	restClients map[schema.GroupVersion]rest.Interface
+
+	versionMu     sync.Mutex
+	serverVersion string
+
+	metricsMu        sync.Mutex
+	metricsDownUntil time.Time
 
 	registry   *Registry
 	contexts   []string
@@ -65,6 +81,15 @@ func NewClient(contextOverride, kubeconfigPath string, imp Impersonation) (*Clie
 	// default client-go handler writes them directly to stderr.
 	restCfg.WarningHandlerWithContext = rest.NoWarnings{}
 
+	execAuth, err := installExecAuth(restCfg)
+	if err != nil {
+		return nil, err
+	}
+	httpClient, err := newSharedHTTPClient(restCfg, execAuth)
+	if err != nil {
+		return nil, fmt.Errorf("build http client: %w", err)
+	}
+
 	ns, _, err := cc.Namespace()
 	if err != nil {
 		ns = ""
@@ -84,15 +109,15 @@ func NewClient(contextOverride, kubeconfigPath string, imp Impersonation) (*Clie
 	}
 	sort.Strings(contexts)
 
-	clientset, err := kubernetes.NewForConfig(restCfg)
+	clientset, err := kubernetes.NewForConfigAndClient(restCfg, httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("build clientset: %w", err)
 	}
-	dyn, err := dynamic.NewForConfig(restCfg)
+	dyn, err := dynamic.NewForConfigAndClient(restCfg, httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("build dynamic client: %w", err)
 	}
-	disco, err := discovery.NewDiscoveryClientForConfig(restCfg)
+	disco, err := discovery.NewDiscoveryClientForConfigAndClient(restCfg, httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("build discovery client: %w", err)
 	}
@@ -103,9 +128,12 @@ func NewClient(contextOverride, kubeconfigPath string, imp Impersonation) (*Clie
 		Host:        restCfg.Host,
 		Namespace:   ns,
 		restConfig:  restCfg,
+		httpClient:  httpClient,
+		execAuth:    execAuth,
 		clientset:   clientset,
 		dynamic:     dyn,
 		disco:       disco,
+		restClients: make(map[schema.GroupVersion]rest.Interface),
 		contexts:    contexts,
 		kubeconfig:  kubeconfigPath,
 	}
@@ -162,6 +190,10 @@ func kubeconfigError(err error) error {
 }
 
 func discoveryError(host string, err error) error {
+	var authErr *ExecAuthError
+	if errors.As(err, &authErr) {
+		return authErr
+	}
 	var uerr *url.Error
 	if errors.As(err, &uerr) && uerr.Err != nil {
 		target := "Kubernetes API"
@@ -171,6 +203,23 @@ func discoveryError(host string, err error) error {
 		return fmt.Errorf("connect to %s: %w", target, uerr.Err)
 	}
 	return fmt.Errorf("discover resources: %w", err)
+}
+
+// streamingConfig returns a copy of the REST config ready for SPDY/WebSocket
+// connections, populating client cert PEM data if an exec plugin provides it.
+func (c *Client) streamingConfig(ctx context.Context) (*rest.Config, error) {
+	cfg := rest.CopyConfig(c.restConfig)
+	if c.execAuth != nil {
+		certPEM, keyPEM, ok, err := c.execAuth.currentCertPEM(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			cfg.CertData = certPEM
+			cfg.KeyData = keyPEM
+		}
+	}
+	return cfg, nil
 }
 
 // discoveryWarning summarizes a partial-discovery error for the status line.

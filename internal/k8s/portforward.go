@@ -113,7 +113,7 @@ func (c *Client) PortForwardService(ctx context.Context, namespace, name string,
 	if out != nil {
 		fmt.Fprintf(out, "Forwarding service %s/%s port %s to local %d via pod %s\r\n", namespace, name, servicePortLabel(svcPort), local, pod.Name)
 	}
-	return c.portForwardPod(namespace, pod.Name, local, remote, stopCh, readyCh, out, errOut)
+	return c.portForwardPod(ctx, namespace, pod.Name, local, remote, stopCh, readyCh, out, errOut)
 }
 
 func resolveServicePort(svc *corev1.Service, id string) (corev1.ServicePort, error) {
@@ -192,14 +192,18 @@ func servicePortLabel(p corev1.ServicePort) string {
 	return strconv.Itoa(int(p.Port))
 }
 
-func (c *Client) portForwardPod(namespace, pod string, local, remote int32, stopCh <-chan struct{}, readyCh chan struct{}, out, errOut io.Writer) error {
+func (c *Client) portForwardPod(ctx context.Context, namespace, pod string, local, remote int32, stopCh <-chan struct{}, readyCh chan struct{}, out, errOut io.Writer) error {
 	req := c.clientset.CoreV1().RESTClient().Post().
 		Resource("pods").
 		Namespace(namespace).
 		Name(pod).
 		SubResource("portforward")
 
-	transport, upgrader, err := spdy.RoundTripperFor(c.restConfig)
+	cfg, err := c.streamingConfig(ctx)
+	if err != nil {
+		return err
+	}
+	transport, upgrader, err := spdy.RoundTripperFor(cfg)
 	if err != nil {
 		return err
 	}

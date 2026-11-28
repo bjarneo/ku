@@ -89,12 +89,16 @@ func (c *Client) ExecStream(ctx context.Context, ns, pod, container string, comm
 	// Prefer the WebSocket protocol (Kubernetes 1.29+) and fall back to SPDY on
 	// upgrade failure, matching kubectl, so exec works on clusters with SPDY
 	// disabled.
-	url := req.URL()
-	spdyExec, err := remotecommand.NewSPDYExecutor(c.restConfig, "POST", url)
+	cfg, err := c.streamingConfig(ctx)
 	if err != nil {
 		return err
 	}
-	wsExec, err := remotecommand.NewWebSocketExecutor(c.restConfig, "GET", url.String())
+	url := req.URL()
+	spdyExec, err := remotecommand.NewSPDYExecutor(cfg, "POST", url)
+	if err != nil {
+		return err
+	}
+	wsExec, err := remotecommand.NewWebSocketExecutor(cfg, "GET", url.String())
 	if err != nil {
 		return err
 	}

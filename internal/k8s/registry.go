@@ -4,6 +4,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -89,6 +90,7 @@ func (r ResourceInfo) IsNodes() bool {
 
 // Registry is an in-memory catalog of discovered resources with alias lookup.
 type Registry struct {
+	mu    sync.RWMutex
 	all   []ResourceInfo
 	byKey map[string]ResourceInfo
 }
@@ -107,6 +109,8 @@ func (reg *Registry) Merge(resources []ResourceInfo) {
 	if reg == nil {
 		return
 	}
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
 	added := false
 	for _, ri := range resources {
 		if _, exists := reg.byKey[ri.Key()]; exists {
@@ -205,7 +209,10 @@ func (reg *Registry) Resolve(query string) (ResourceInfo, bool) {
 		return ResourceInfo{}, false
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
-	if ri, ok := reg.byKey[q]; ok {
+	reg.mu.RLock()
+	ri, ok := reg.byKey[q]
+	reg.mu.RUnlock()
+	if ok {
 		return ri, true
 	}
 	return ResourceInfo{}, false
@@ -216,5 +223,8 @@ func (reg *Registry) All() []ResourceInfo {
 	if reg == nil {
 		return nil
 	}
-	return reg.all
+	reg.mu.RLock()
+	out := slices.Clone(reg.all)
+	reg.mu.RUnlock()
+	return out
 }

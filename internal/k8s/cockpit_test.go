@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -80,5 +81,37 @@ func TestPodRequests(t *testing.T) {
 				t.Fatalf("podRequests() = (%d, %d), want (%d, %d)", cpu, mem, tt.wantCPU, tt.wantMem)
 			}
 		})
+	}
+}
+
+func TestPodCrashLoopingCountsPodOnceAndChecksInitContainers(t *testing.T) {
+	waiting := func(reason string) corev1.ContainerStatus {
+		return corev1.ContainerStatus{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}}}
+	}
+	tests := []struct {
+		name string
+		pod  corev1.Pod
+		want bool
+	}{
+		{name: "healthy", pod: corev1.Pod{}},
+		{name: "two crashing app containers", pod: corev1.Pod{Status: corev1.PodStatus{
+			ContainerStatuses: []corev1.ContainerStatus{waiting("CrashLoopBackOff"), waiting("ErrImagePull")},
+		}}, want: true},
+		{name: "init container image pull backoff", pod: corev1.Pod{Status: corev1.PodStatus{
+			InitContainerStatuses: []corev1.ContainerStatus{waiting("ImagePullBackOff")},
+		}}, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := podCrashLooping(&tt.pod); got != tt.want {
+				t.Fatalf("podCrashLooping() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAgeStringClampsFutureTimestamps(t *testing.T) {
+	if got := ageString(time.Now().Add(30 * time.Second)); got != "0s" {
+		t.Fatalf("ageString(future) = %q, want 0s", got)
 	}
 }
