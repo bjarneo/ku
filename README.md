@@ -34,6 +34,12 @@ Or with Go:
 go install github.com/bjarneo/ku@latest
 ```
 
+Or with Homebrew:
+
+```bash
+brew install ku
+```
+
 Or from a clone:
 
 ```bash
