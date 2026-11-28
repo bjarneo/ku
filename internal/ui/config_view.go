@@ -27,6 +27,7 @@ type configView struct {
 	res    k8s.ResourceInfo
 	obj    map[string]interface{}
 	usage  *k8s.PodUsage
+	events []k8s.ObjectEvent
 	hasObj bool
 }
 
@@ -41,7 +42,7 @@ func (c *configView) setSize(w, h int) {
 	y, x := c.vp.YOffset(), c.vp.XOffset()
 	c.pager.setSize(w, h)
 	if c.hasObj {
-		c.SetContent(renderConfig(c.th, c.res, c.obj, c.vp.Width(), c.usage))
+		c.SetContent(renderConfig(c.th, c.res, c.obj, c.vp.Width(), c.usage, c.events))
 		c.vp.SetYOffset(y)
 		c.vp.SetXOffset(x)
 	}
@@ -51,16 +52,17 @@ func (c *configView) setMessage(title, body string) {
 	c.title = title
 	c.label = "config"
 	c.hasObj = false
+	c.events = nil
 	c.clearFilter()
 	c.SetContent(body)
 }
 
-func (c *configView) setObject(res k8s.ResourceInfo, title string, obj map[string]interface{}, usage *k8s.PodUsage) {
+func (c *configView) setObject(res k8s.ResourceInfo, title string, obj map[string]interface{}, usage *k8s.PodUsage, events []k8s.ObjectEvent) {
 	c.title = title
 	c.label = strings.ToLower(res.Kind) + " config"
-	c.res, c.obj, c.usage, c.hasObj = res, obj, usage, true
+	c.res, c.obj, c.usage, c.events, c.hasObj = res, obj, usage, events, true
 	c.clearFilter()
-	c.SetContent(renderConfig(c.th, res, obj, c.vp.Width(), usage))
+	c.SetContent(renderConfig(c.th, res, obj, c.vp.Width(), usage, events))
 }
 
 func (c configView) View() string {
@@ -73,7 +75,7 @@ func (c configView) View() string {
 
 type configRow struct{ key, value string }
 
-func renderConfig(th Theme, res k8s.ResourceInfo, obj map[string]interface{}, width int, usage *k8s.PodUsage) string {
+func renderConfig(th Theme, res k8s.ResourceInfo, obj map[string]interface{}, width int, usage *k8s.PodUsage, events []k8s.ObjectEvent) string {
 	var lines []string
 	add := func(title string, rows []configRow) {
 		if len(rows) == 0 {
@@ -131,10 +133,34 @@ func renderConfig(th Theme, res k8s.ResourceInfo, obj map[string]interface{}, wi
 		addOverview()
 		add("Spec", genericSpecRows(obj))
 	}
+	add("Events", objectEventRows(th, events))
 	if len(lines) == 0 {
 		return th.Dim.Render("no config fields found")
 	}
 	return strings.Join(lines, "\n")
+}
+
+func objectEventRows(th Theme, events []k8s.ObjectEvent) []configRow {
+	if len(events) == 0 {
+		return nil
+	}
+	rows := make([]configRow, 0, len(events))
+	for _, ev := range events {
+		reason := ev.Reason
+		if ev.Count > 1 {
+			reason += fmt.Sprintf(" ×%d", ev.Count)
+		}
+		style := th.Dim
+		if strings.EqualFold(ev.Type, "Warning") {
+			style = th.Warn
+		}
+		val := style.Render(reason)
+		if ev.Message != "" {
+			val += "  " + ev.Message
+		}
+		rows = append(rows, configRow{ev.Age, val})
+	}
+	return rows
 }
 
 func configKV(th Theme, key, value string, width int) string {

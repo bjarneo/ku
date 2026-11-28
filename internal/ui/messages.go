@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -56,6 +57,7 @@ type configLoadedMsg struct {
 	title    string
 	obj      map[string]interface{}
 	usage    *k8s.PodUsage
+	events   []k8s.ObjectEvent
 	err      error
 }
 
@@ -255,18 +257,39 @@ func loadConfigCmd(cl *k8s.Client, seq int, res k8s.ResourceInfo, ns, name strin
 	return func() tea.Msg {
 		ctx, cancel := opCtx()
 		defer cancel()
-		obj, err := cl.GetObject(ctx, res, ns, name)
-		var usage *k8s.PodUsage
-		if err == nil && res.IsPod() && ns != "" {
-			if u, uerr := cl.PodUsage(ctx, ns, name); uerr == nil {
-				usage = &u
+		var (
+			obj    map[string]interface{}
+			err    error
+			usage  *k8s.PodUsage
+			events []k8s.ObjectEvent
+			wg     sync.WaitGroup
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			obj, err = cl.GetObject(ctx, res, ns, name)
+		}()
+		go func() {
+			defer wg.Done()
+			if evs, eerr := cl.ObjectEvents(ctx, res, ns, name); eerr == nil {
+				events = evs
 			}
+		}()
+		if res.IsPod() && ns != "" {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if u, uerr := cl.PodUsage(ctx, ns, name); uerr == nil {
+					usage = &u
+				}
+			}()
 		}
+		wg.Wait()
 		title := res.Resource + "/" + name
 		if ns != "" {
 			title = ns + "/" + name
 		}
-		return configLoadedMsg{client: cl, seq: seq, res: res, ns: ns, name: name, title: title, obj: obj, usage: usage, err: err}
+		return configLoadedMsg{client: cl, seq: seq, res: res, ns: ns, name: name, title: title, obj: obj, usage: usage, events: events, err: err}
 	}
 }
 

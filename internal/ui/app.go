@@ -447,7 +447,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.err != nil {
 				a.config.setMessage(m.title, "Error: "+m.err.Error())
 			} else {
-				a.config.setObject(m.res, m.title, m.obj, m.usage)
+				a.config.setObject(m.res, m.title, m.obj, m.usage, m.events)
 			}
 		}
 		return a, nil

@@ -56,7 +56,10 @@ cockpit, YAML detail, config summary, or logs.
 usage when metrics are available, health, requests and limits, and pod spec
 details. Workloads, Jobs, and CronJobs show status before overview fields.
 Services, Ingresses, ConfigMaps, and Secrets get purpose-built summaries;
-unknown kinds fall back to an overview plus spec summary.
+unknown kinds fall back to an overview plus spec summary. Recent Kubernetes
+events targeting the object appear in an Events section (newest first, with
+recurrence counts) so failures like scheduling or image pull errors are visible
+without switching to the events list.
 
 `d` or `y` opens the object's YAML in a scrollable view (managed fields
 stripped), with theme-aware syntax highlighting. `g` / `G` jump to top and
