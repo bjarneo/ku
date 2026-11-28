@@ -149,3 +149,27 @@ func TestKubectlBaseArgsOmitsImpersonationWhenUnset(t *testing.T) {
 		t.Fatalf("kubectlGetTableCommand() = %q; want no impersonation flags", got)
 	}
 }
+
+func TestCommandOverlayCopiesToClipboard(t *testing.T) {
+	for _, k := range []string{"y", "c", "enter"} {
+		t.Run(k, func(t *testing.T) {
+			app := App{
+				theme:   PickTheme("ansi"),
+				keys:    defaultKeys(),
+				overlay: overlayCommand,
+				command: commandView{th: PickTheme("ansi"), command: "kubectl get pods -A"},
+			}
+			m, cmd := app.handleKey(mkKey(k))
+			got := m.(App)
+			if got.overlay != overlayNone {
+				t.Fatalf("key %q left command overlay open", k)
+			}
+			if cmd == nil {
+				t.Fatalf("key %q returned nil clipboard command", k)
+			}
+			if !strings.Contains(got.status, "copied") {
+				t.Fatalf("key %q status = %q, want copied message", k, got.status)
+			}
+		})
+	}
+}

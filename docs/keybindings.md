@@ -87,7 +87,7 @@ until edit mode is enabled with `Shift+E` or the command palette.
 | Config summary | scroll, `d` / `y` YAML, `e` edit, `t` trigger CronJob, `esc` back |
 | Detail (YAML) | scroll, `Enter` config, `e` edit, `t` trigger CronJob, `esc` back |
 | Shell / editor | keys go to the program; `Ctrl+Shift+V` pastes in shell mode; `Ctrl+V` is passed through; `Ctrl+\` detaches (cancels an edit) |
-| Command overlay | `C`, `q`, or `esc` closes |
+| Command overlay | `y` / `c` / `Enter` copies to clipboard; `C`, `q`, or `esc` closes |
 | Pickers / palette | move, type to filter, `Enter` select, `esc` cancel |
 | Confirm | `y` / `Enter` confirm, `n` / `esc` cancel |
 

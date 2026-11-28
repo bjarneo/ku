@@ -732,6 +732,15 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case overlayConfirm:
 		return a.updateConfirm(msg)
 	case overlayCommand:
+		switch msg.String() {
+		case "y", "c", "enter":
+			a.overlay = overlayNone
+			if a.command.command != "" {
+				a.setStatus("copied kubectl command", false)
+				return a, tea.SetClipboard(a.command.command)
+			}
+			return a, nil
+		}
 		if key.Matches(msg, a.keys.Back) || key.Matches(msg, a.keys.Command) || msg.String() == "q" {
 			a.overlay = overlayNone
 		}
@@ -2876,7 +2885,7 @@ func (a App) hints() []hint {
 	case overlayConfirm:
 		return []hint{{"y", "confirm"}, {"n", "cancel"}}
 	case overlayCommand:
-		return []hint{{"esc", "close"}, {"C", "close"}}
+		return []hint{{"y/enter", "copy"}, {"esc", "close"}}
 	}
 	editModeHint := hint{"E", "edit mode"}
 	if !a.readOnly {

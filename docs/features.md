@@ -48,7 +48,8 @@ descending (largest/oldest first). Sorting composes with the `/` filter and
 resets when you switch resources.
 
 `C` shows the closest equivalent `kubectl` command for the current view: table,
-cockpit, YAML detail, config summary, or logs.
+cockpit, YAML detail, config summary, or logs. Press `y`, `c`, or `Enter` in
+the overlay to copy it directly to the clipboard.
 
 ## Config summary and YAML
 

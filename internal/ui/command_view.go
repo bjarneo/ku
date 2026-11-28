@@ -58,7 +58,7 @@ func (c commandView) View(width, height int) string {
 		}
 	}
 
-	body := c.th.ModalTitle.Render("kubectl command") + " " + c.th.Dim.Render("esc to close") +
+	body := c.th.ModalTitle.Render("kubectl command") + " " + c.th.Dim.Render("y/enter copy · esc close") +
 		"\n\n" + strings.Join(lines, "\n")
 	box := c.th.ModalBorder.Width(boxW).Render(body)
 	return box
