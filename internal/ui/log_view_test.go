@@ -545,3 +545,22 @@ func TestLogClearKeyEmptiesBufferAndResumesFollow(t *testing.T) {
 		t.Fatalf("post-clear append = %q, want %q", joined, "fresh")
 	}
 }
+
+func TestLogTimestampsViewShowsIndicatorAndHint(t *testing.T) {
+	app := App{theme: PickTheme("ansi"), screen: screenLogs}
+	app.logs = newLogView(app.theme)
+	app.logs.setSize(70, 10)
+	app.logs.title = "api › app"
+
+	if !hasHint(app.hints(), "T", "timestamps") {
+		t.Fatalf("log hints missing T timestamps: %#v", app.hints())
+	}
+	if strings.Contains(ansi.Strip(app.logs.View()), "ts ·") {
+		t.Fatalf("timestamps indicator shown before enabling:\n%s", ansi.Strip(app.logs.View()))
+	}
+
+	app.logs.timestamps = true
+	if !strings.Contains(ansi.Strip(app.logs.View()), "ts ·") {
+		t.Fatalf("timestamps indicator missing when enabled:\n%s", ansi.Strip(app.logs.View()))
+	}
+}

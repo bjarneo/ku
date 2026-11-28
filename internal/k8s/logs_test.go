@@ -107,8 +107,8 @@ func TestPodLogOptionsModes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			opts := podLogOptions("app", 1000, tt.mode)
-			if opts.Container != "app" || opts.Follow != tt.follow || opts.Previous != tt.previous {
+			opts := podLogOptions("app", 1000, tt.mode, true)
+			if opts.Container != "app" || opts.Follow != tt.follow || opts.Previous != tt.previous || !opts.Timestamps {
 				t.Fatalf("podLogOptions() = %#v", opts)
 			}
 			if opts.TailLines == nil || *opts.TailLines != 1000 {

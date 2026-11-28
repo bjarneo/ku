@@ -1145,7 +1145,16 @@ func (a App) updateLogs(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if a.logs.isPrevious() {
 			mode = k8s.LogCurrent
 		}
-		return a.startPodLogs(a.logs.ns, a.logs.pod, a.logs.cont, true, mode)
+		return a.startPodLogs(a.logs.ns, a.logs.pod, a.logs.cont, true, mode, a.logs.timestamps)
+	case key.Matches(msg, a.keys.Timestamps):
+		ts := !a.logs.timestamps
+		if a.logs.deploy != "" {
+			return a.startDeploymentLogs(a.logs.ns, a.logs.deploy, a.logs.targets, ts)
+		}
+		if a.logs.pod != "" {
+			return a.startPodLogs(a.logs.ns, a.logs.pod, a.logs.cont, a.logs.previousAvailable, a.logs.mode, ts)
+		}
+		return a, nil
 	case key.Matches(msg, a.keys.Follow) && !a.logs.isPrevious():
 		a.logs.follow = !a.logs.follow
 		a.logs.stickToBottom()
@@ -1715,7 +1724,7 @@ func (a App) handleDeploymentLogs(m deploymentLogsMsg) (tea.Model, tea.Cmd) {
 		a.setStatus("logs: no pods found for deployment "+m.name, true)
 		return a, nil
 	}
-	return a.startDeploymentLogs(m.ns, m.name, m.targets)
+	return a.startDeploymentLogs(m.ns, m.name, m.targets, false)
 }
 
 // applyLogEvent folds one stream event into the log view without syncing the
@@ -1737,10 +1746,10 @@ func (a *App) applyLogEvent(ev logEvent) {
 }
 
 func (a App) startLogs(ns, pod, container string, previousAvailable bool) (tea.Model, tea.Cmd) {
-	return a.startPodLogs(ns, pod, container, previousAvailable, k8s.LogCurrent)
+	return a.startPodLogs(ns, pod, container, previousAvailable, k8s.LogCurrent, false)
 }
 
-func (a App) startPodLogs(ns, pod, container string, previousAvailable bool, mode k8s.LogMode) (tea.Model, tea.Cmd) {
+func (a App) startPodLogs(ns, pod, container string, previousAvailable bool, mode k8s.LogMode, timestamps bool) (tea.Model, tea.Cmd) {
 	a.logs.stop()
 	a.clearStatus()
 	a.logSession++
@@ -1752,6 +1761,7 @@ func (a App) startPodLogs(ns, pod, container string, previousAvailable bool, mod
 	a.logs.ns, a.logs.pod, a.logs.cont = ns, pod, container
 	a.logs.previousAvailable = previousAvailable
 	a.logs.mode = mode
+	a.logs.timestamps = timestamps
 	a.logs.title = pod + " › " + container
 	if a.logs.isPrevious() {
 		a.logs.title += " (previous)"
@@ -1765,11 +1775,11 @@ func (a App) startPodLogs(ns, pod, container string, previousAvailable bool, mod
 	a.logs.done = ctx.Done()
 
 	a.screen = screenLogs
-	go streamLogs(ctx, a.client, ns, pod, container, "", mode, sess, ch)
+	go streamLogs(ctx, a.client, ns, pod, container, "", mode, timestamps, sess, ch)
 	return a, waitForLog(ch, a.logs.done, sess)
 }
 
-func (a App) startDeploymentLogs(ns, deployment string, targets []k8s.LogTarget) (tea.Model, tea.Cmd) {
+func (a App) startDeploymentLogs(ns, deployment string, targets []k8s.LogTarget, timestamps bool) (tea.Model, tea.Cmd) {
 	a.logs.stop()
 	a.logSession++
 	sess := a.logSession
@@ -1778,6 +1788,8 @@ func (a App) startDeploymentLogs(ns, deployment string, targets []k8s.LogTarget)
 	a.logs.session = sess
 	a.logs.streams = len(targets)
 	a.logs.ns, a.logs.deploy = ns, deployment
+	a.logs.targets = append([]k8s.LogTarget(nil), targets...)
+	a.logs.timestamps = timestamps
 	a.logs.title = "deployment/" + deployment + " › all logs"
 	a.logs.setSize(paneContentWidth(a.width), paneContentHeight(a.bodyH()))
 
@@ -1793,7 +1805,7 @@ func (a App) startDeploymentLogs(ns, deployment string, targets []k8s.LogTarget)
 	}
 	for _, t := range targets {
 		prefix := t.Pod + "/" + t.Container
-		go streamLogs(ctx, a.client, t.Namespace, t.Pod, t.Container, prefix, k8s.LogCurrent, sess, ch)
+		go streamLogs(ctx, a.client, t.Namespace, t.Pod, t.Container, prefix, k8s.LogCurrent, timestamps, sess, ch)
 	}
 	return a, waitForLog(ch, a.logs.done, sess)
 }
@@ -3032,7 +3044,7 @@ func (a App) hints() []hint {
 		if !a.logs.isPrevious() {
 			h = append(h, hint{"f", "follow"})
 		}
-		return append(h, hint{"/", "filter"}, hint{"w", "wrap"}, hint{"v", "select"}, hint{"c", "copy"}, hint{"^l", "clear"}, editModeHint, hint{"O", "docs"}, hint{"esc", "back"})
+		return append(h, hint{"T", "timestamps"}, hint{"/", "filter"}, hint{"w", "wrap"}, hint{"v", "select"}, hint{"c", "copy"}, hint{"^l", "clear"}, editModeHint, hint{"O", "docs"}, hint{"esc", "back"})
 	case screenCockpit:
 		if a.focus == focusSidebar {
 			return []hint{{"↑↓", "pick"}, {"enter", "open"}, {"tab", "table"}, {":", "jump"}, editModeHint, {"C", "cmd"}, {"?", "help"}}

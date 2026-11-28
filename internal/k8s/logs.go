@@ -112,16 +112,23 @@ func hasPreviousInstance(status corev1.ContainerStatus) bool {
 // LogStream opens logs for the selected container instance. Current logs follow
 // until the caller closes the reader or cancels ctx; previous logs are finite.
 func (c *Client) LogStream(ctx context.Context, namespace, pod, container string, tail int64, mode LogMode) (io.ReadCloser, error) {
-	opts := podLogOptions(container, tail, mode)
+	return c.LogStreamWithTimestamps(ctx, namespace, pod, container, tail, mode, false)
+}
+
+// LogStreamWithTimestamps opens logs like LogStream, optionally prefixing each
+// line with its RFC3339 timestamp from the kubelet.
+func (c *Client) LogStreamWithTimestamps(ctx context.Context, namespace, pod, container string, tail int64, mode LogMode, timestamps bool) (io.ReadCloser, error) {
+	opts := podLogOptions(container, tail, mode, timestamps)
 	return c.clientset.CoreV1().Pods(namespace).GetLogs(pod, opts).Stream(ctx)
 }
 
-func podLogOptions(container string, tail int64, mode LogMode) *corev1.PodLogOptions {
+func podLogOptions(container string, tail int64, mode LogMode, timestamps bool) *corev1.PodLogOptions {
 	previous := mode == LogPrevious
 	opts := &corev1.PodLogOptions{
-		Container: container,
-		Follow:    !previous,
-		Previous:  previous,
+		Container:  container,
+		Follow:     !previous,
+		Previous:   previous,
+		Timestamps: timestamps,
 	}
 	if tail >= 0 {
 		opts.TailLines = &tail

@@ -20,7 +20,9 @@ type logView struct {
 	pod               string
 	cont              string
 	deploy            string
+	targets           []k8s.LogTarget
 	mode              k8s.LogMode
+	timestamps        bool
 	previousAvailable bool
 
 	session int
@@ -52,6 +54,9 @@ func (l logView) View() string {
 		if !l.vp.SoftWrap {
 			mode = "nowrap"
 		}
+		if l.timestamps {
+			mode = "ts · " + mode
+		}
 		state, style := "following", l.th.Good
 		switch {
 		case l.isPrevious():
@@ -67,12 +72,12 @@ func (l logView) View() string {
 // streamLogs opens the log stream and feeds lines onto ch until the context is
 // canceled or the stream ends. It sends a done event unless cancellation already
 // made that event irrelevant.
-func streamLogs(ctx context.Context, cl *k8s.Client, ns, pod, cont, prefix string, mode k8s.LogMode, session int, ch chan logEvent) {
+func streamLogs(ctx context.Context, cl *k8s.Client, ns, pod, cont, prefix string, mode k8s.LogMode, timestamps bool, session int, ch chan logEvent) {
 	defer func() {
 		sendLogEvent(ctx, ch, logEvent{session: session, done: true})
 	}()
 
-	rc, err := cl.LogStream(ctx, ns, pod, cont, logTailLines, mode)
+	rc, err := cl.LogStreamWithTimestamps(ctx, ns, pod, cont, logTailLines, mode, timestamps)
 	if err != nil {
 		sendLogEvent(ctx, ch, logEvent{session: session, err: err})
 		return

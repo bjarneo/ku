@@ -146,6 +146,9 @@ func (a App) kubectlLogsCommand() string {
 		}
 	}
 	args = append(args, "--tail", strconv.FormatInt(logTailLines, 10))
+	if a.logs.timestamps {
+		args = append(args, "--timestamps")
+	}
 	if a.logs.isPrevious() {
 		args = append(args, "--previous")
 	} else {

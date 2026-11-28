@@ -97,9 +97,10 @@ between the current and previous instance. Previous logs are a finite 1000-line
 snapshot and do not follow.
 
 `f` toggles auto-scroll for current logs so you can read back through history;
-`g` / `G` jump to top and bottom. Copy with the keyboard via `v` (see
-keybindings). The full line is copied even when truncated on screen, with styling
-stripped. `/` filters by regex and `w` toggles wrap.
+`T` toggles kubelet RFC3339 timestamps (`--timestamps`); `g` / `G` jump to top
+and bottom. Copy with the keyboard via `v` (see keybindings). The full line is
+copied even when truncated on screen, with styling stripped. `/` filters by
+regex and `w` toggles wrap.
 
 ## Jump to a pod's node
 
