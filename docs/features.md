@@ -117,19 +117,20 @@ active. Press `esc` to drop the scope and see all pods again; switching
 resource or context also clears it. Navigation only, so it works in read-only
 mode.
 
-## Port-forward a Service
+## Port-forward a Pod or Service
 
-`p` on a Service opens a Service port picker in edit mode. Choose a listed port,
-or type `local:service-port` to set the local machine port yourself:
+`p` on a Pod or Service opens a port picker in edit mode. Choose a listed port,
+or type `local:port` (or any TCP port number on a Pod, even if undeclared in
+`containerPorts`) to set the local machine port yourself:
 
-- `8080:http` forwards local port `8080` to Service port `http`.
-- `18080:80` forwards local port `18080` to Service port `80`.
+- `8080:http` forwards local port `8080` to port `http`.
+- `18080:80` forwards local port `18080` to port `80`.
 
-ClusterIP and NodePort Services work the same way. ku resolves the Service
-selector to a running backing pod, resolves named targetPorts when needed, and
-starts a local TCP forward in the background. If you pick a port without typing
-a local port, the local port defaults to the Service port. For low ports like
-`80`, type `8080:80` so the local bind uses `8080` instead.
+Pods forward directly to the selected pod. ClusterIP and NodePort Services
+resolve their selector to a running backing pod and resolve named targetPorts
+when needed. Both start a local TCP forward in the background. If you pick a
+port without typing a local port, the local port defaults to the target port.
+For low ports like `80`, type `8080:80` so the local bind uses `8080` instead.
 
 Active forwards show as a `pf` count in the header. To view or stop them, open
 the command palette with `Ctrl+K`, pick `Port-forwards`, then select a forward.

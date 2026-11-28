@@ -1609,23 +1609,31 @@ func (a App) handleContainers(m containersMsg) (tea.Model, tea.Cmd) {
 
 func (a App) handleServicePorts(m servicePortsMsg) (tea.Model, tea.Cmd) {
 	t := a.portForwardTarget
-	if m.client != a.client || m.ns != t.ns || m.name != t.name || !t.res.IsService() {
+	if m.client != a.client || m.ns != t.ns || m.name != t.name || (!t.res.IsService() && !t.res.IsPod()) {
 		return a, nil
 	}
 	if m.err != nil {
 		a.setStatus("port-forward: "+trimErr(m.err), true)
 		return a, nil
 	}
-	if len(m.ports) == 0 {
+	if len(m.ports) == 0 && t.res.IsService() {
 		a.setStatus("port-forward: service has no ports", true)
 		return a, nil
 	}
 	items := make([]selItem, 0, len(m.ports))
 	for _, p := range m.ports {
-		items = append(items, selItem{title: servicePortTitle(p), desc: servicePortDesc(p), id: p.ID()})
+		desc := servicePortDesc(p)
+		if t.res.IsPod() {
+			desc = strings.TrimSpace(p.Protocol + " container " + p.TargetPort)
+		}
+		items = append(items, selItem{title: servicePortTitle(p), desc: desc, id: p.ID()})
+	}
+	placeholder := "local:service-port"
+	if t.res.IsPod() {
+		placeholder = "local:pod-port or port"
 	}
 	a.portForwardPorts = append([]k8s.ServicePort(nil), m.ports...)
-	a.sel.open(selServicePort, "Port-forward "+qualified(m.ns, m.name), "local:service-port", items, true)
+	a.sel.open(selServicePort, "Port-forward "+qualified(m.ns, m.name), placeholder, items, true)
 	a.overlay = overlaySelector
 	return a, nil
 }
@@ -2049,8 +2057,8 @@ func (a App) openServicePortForwardTarget(t target) (tea.Model, tea.Cmd) {
 	if t.name == "" {
 		return a, nil
 	}
-	if !t.res.IsService() {
-		a.setStatus("port-forward: switch to services first", true)
+	if !t.res.IsService() && !t.res.IsPod() {
+		a.setStatus("port-forward: switch to pods or services first", true)
 		return a, nil
 	}
 	ns := t.ns
@@ -2058,10 +2066,14 @@ func (a App) openServicePortForwardTarget(t target) (tea.Model, tea.Cmd) {
 		ns = a.namespace
 	}
 	if ns == "" {
-		a.setStatus("port-forward: service namespace unavailable", true)
+		a.setStatus("port-forward: namespace unavailable", true)
 		return a, nil
 	}
 	a.portForwardTarget = target{res: t.res, ns: ns, name: t.name}
+	if t.res.IsPod() {
+		a.setStatus("loading pod ports for "+qualified(ns, t.name), false)
+		return a, podPortsCmd(a.client, ns, t.name)
+	}
 	a.setStatus("loading service ports for "+qualified(ns, t.name), false)
 	return a, servicePortsCmd(a.client, ns, t.name)
 }
@@ -2259,7 +2271,10 @@ func (a App) openPalette() (tea.Model, tea.Cmd) {
 				items = append(items, selItem{title: "Go to pod's node", desc: "N", id: "act:node"})
 			}
 			if writes {
-				items = append(items, selItem{title: "Shell into pod", desc: "s", id: "act:shell"})
+				items = append(items,
+					selItem{title: "Shell into pod", desc: "s", id: "act:shell"},
+					selItem{title: "Port-forward pod", desc: "p", id: "act:portforward"},
+				)
 			}
 		}
 		if writes && a.res.IsService() {
@@ -2904,7 +2919,7 @@ func (a App) hints() []hint {
 		if a.configTarget.res.IsDeployment() {
 			h = append(h, hint{"L", "all logs"})
 		}
-		if !a.readOnly && a.configTarget.res.IsService() {
+		if !a.readOnly && (a.configTarget.res.IsService() || a.configTarget.res.IsPod()) {
 			h = append(h, hint{"p", "port-forward"})
 		}
 		if !a.readOnly && a.configTarget.res.IsCronJob() {
@@ -2920,7 +2935,7 @@ func (a App) hints() []hint {
 		if a.detailTarget.res.IsDeployment() {
 			h = append(h, hint{"L", "all logs"})
 		}
-		if !a.readOnly && a.detailTarget.res.IsService() {
+		if !a.readOnly && (a.detailTarget.res.IsService() || a.detailTarget.res.IsPod()) {
 			h = append(h, hint{"p", "port-forward"})
 		}
 		if !a.readOnly && a.detailTarget.res.IsCronJob() {
@@ -2967,7 +2982,7 @@ func (a App) hints() []hint {
 			h = append(h, hint{"N", "node"})
 		}
 		if writes {
-			h = append(h, hint{"s", "shell"})
+			h = append(h, hint{"s", "shell"}, hint{"p", "port-forward"})
 		}
 	case a.res.IsDeployment():
 		h = append(h, hint{"L", "all logs"})

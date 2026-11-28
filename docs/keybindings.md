@@ -26,7 +26,7 @@ can run any of these and jump to any resource.
 | `P` | list the pods on a node |
 | `e` | edit in `$EDITOR`, then confirm apply |
 | `s` | shell into a pod, node shell on a node, or scale a workload |
-| `p` | port-forward a Service |
+| `p` | port-forward a Pod or Service |
 | `R` | rollout restart (deployments, statefulsets, daemonsets) |
 | `t` | trigger a CronJob once (with confirm) |
 | `K` | cordon / uncordon a node (with confirm) |

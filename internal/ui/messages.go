@@ -369,6 +369,15 @@ func servicePortsCmd(cl *k8s.Client, ns, name string) tea.Cmd {
 	}
 }
 
+func podPortsCmd(cl *k8s.Client, ns, name string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := opCtx()
+		defer cancel()
+		ports, err := cl.PodPorts(ctx, ns, name)
+		return servicePortsMsg{client: cl, ns: ns, name: name, ports: ports, err: err}
+	}
+}
+
 func deleteCmd(cl *k8s.Client, res k8s.ResourceInfo, ns, name string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := opCtx()

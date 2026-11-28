@@ -91,6 +91,62 @@ func TestServiceTargetPortNumber(t *testing.T) {
 	}
 }
 
+func TestPodPorts(t *testing.T) {
+	cs := fake.NewSimpleClientset(&corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "api-0", Namespace: "default"},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{
+			{
+				Name: "web",
+				Ports: []corev1.ContainerPort{
+					{Name: "http", ContainerPort: 8080},
+					{ContainerPort: 9090, Protocol: corev1.ProtocolTCP},
+				},
+			},
+		}},
+	})
+	c := &Client{clientset: cs}
+
+	ports, err := c.PodPorts(context.Background(), "default", "api-0")
+	if err != nil {
+		t.Fatalf("PodPorts: %v", err)
+	}
+	if len(ports) != 2 {
+		t.Fatalf("len(PodPorts) = %d, want 2", len(ports))
+	}
+	if ports[0].ID() != "http" || ports[0].Port != 8080 || ports[0].TargetPort != "web" || ports[0].Protocol != "TCP" {
+		t.Fatalf("first pod port = %+v", ports[0])
+	}
+	if ports[1].ID() != "9090" || ports[1].Port != 9090 {
+		t.Fatalf("second pod port = %+v", ports[1])
+	}
+}
+
+func TestResolvePodPort(t *testing.T) {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "api-0"},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{
+			Name: "web",
+			Ports: []corev1.ContainerPort{
+				{Name: "http", ContainerPort: 8080},
+				{Name: "dns", ContainerPort: 53, Protocol: corev1.ProtocolUDP},
+			},
+		}}},
+	}
+
+	if got, err := resolvePodPort(pod, "http"); err != nil || got != 8080 {
+		t.Fatalf("resolve named pod port = (%d, %v), want 8080/nil", got, err)
+	}
+	if got, err := resolvePodPort(pod, "3000"); err != nil || got != 3000 {
+		t.Fatalf("resolve undeclared numeric pod port = (%d, %v), want 3000/nil", got, err)
+	}
+	if _, err := resolvePodPort(pod, "dns"); err == nil || !strings.Contains(err.Error(), "TCP") {
+		t.Fatalf("resolve UDP pod port = %v, want TCP error", err)
+	}
+	if _, err := resolvePodPort(pod, "missing"); err == nil {
+		t.Fatal("resolve unknown pod port succeeded")
+	}
+}
+
 func servicePod(name string, labels map[string]string, phase corev1.PodPhase, ready bool) *corev1.Pod {
 	readyStatus := corev1.ConditionFalse
 	if ready {

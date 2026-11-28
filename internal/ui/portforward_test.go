@@ -166,3 +166,48 @@ func TestPortForwardDoneRemovesForward(t *testing.T) {
 		t.Fatalf("status = %q err=%t", got.status, got.statusErr)
 	}
 }
+
+func TestOpenPodPortForwardStartsLookupAndAllowsUndeclaredPorts(t *testing.T) {
+	th := PickTheme("ansi")
+	cl := &k8s.Client{}
+	podRes := k8s.ResourceInfo{Resource: "pods", Kind: "Pod", Namespaced: true}
+	app := App{
+		client:    cl,
+		theme:     th,
+		keys:      defaultKeys(),
+		res:       podRes,
+		namespace: "default",
+		table:     newTableView(th),
+		sel:       newSelector(th),
+	}
+	app.table.setData(&k8s.Table{
+		Columns: []k8s.Column{{Name: "Name"}},
+		Rows:    []k8s.Row{{Namespace: "default", Name: "api-0", Cells: []string{"api-0"}}},
+	})
+
+	model, cmd := app.openServicePortForward()
+	got := model.(App)
+	if cmd == nil {
+		t.Fatal("openServicePortForward on pod returned nil cmd")
+	}
+	if !got.portForwardTarget.res.IsPod() || got.portForwardTarget.name != "api-0" {
+		t.Fatalf("portForwardTarget = %+v, want pod default/api-0", got.portForwardTarget)
+	}
+
+	// A pod with no declared containerPorts still opens the freeform port selector.
+	model, _ = got.handleServicePorts(servicePortsMsg{client: cl, ns: "default", name: "api-0"})
+	got = model.(App)
+	if got.overlay != overlaySelector || got.sel.kind != selServicePort || !got.sel.freeform {
+		t.Fatalf("expected freeform port selector for pod with no declared ports, got overlay=%v kind=%v freeform=%v",
+			got.overlay, got.sel.kind, got.sel.freeform)
+	}
+
+	pf := portForward{
+		target:       target{res: podRes, ns: "default", name: "api-0"},
+		serviceLabel: "8080",
+		localPort:    9090,
+	}
+	if want := "localhost:9090 -> pod/default/api-0:8080"; pf.display() != want {
+		t.Fatalf("pod portForward.display() = %q, want %q", pf.display(), want)
+	}
+}

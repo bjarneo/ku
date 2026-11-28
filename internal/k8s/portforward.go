@@ -53,6 +53,97 @@ func (c *Client) ServicePorts(ctx context.Context, namespace, name string) ([]Se
 	return ports, nil
 }
 
+// PodPorts returns the container ports declared by a Pod in spec order. A pod
+// with no declared ports returns an empty slice and nil error; callers can
+// still forward arbitrary numeric ports.
+func (c *Client) PodPorts(ctx context.Context, namespace, name string) ([]ServicePort, error) {
+	pod, err := c.clientset.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	var ports []ServicePort
+	for _, ct := range pod.Spec.Containers {
+		for _, p := range ct.Ports {
+			proto := p.Protocol
+			if proto == "" {
+				proto = corev1.ProtocolTCP
+			}
+			ports = append(ports, ServicePort{
+				Name:       p.Name,
+				Port:       p.ContainerPort,
+				TargetPort: ct.Name,
+				Protocol:   string(proto),
+			})
+		}
+	}
+	return ports, nil
+}
+
+// PortForwardPod forwards a local TCP port directly to a Pod. spec.ServicePort
+// may be a declared container port name or any TCP port number (1-65535).
+func (c *Client) PortForwardPod(ctx context.Context, namespace, name string, spec PortForwardSpec, stopCh <-chan struct{}, readyCh chan struct{}, out, errOut io.Writer) error {
+	if namespace == "" {
+		return fmt.Errorf("pod namespace unavailable")
+	}
+	pod, err := c.clientset.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if pod.Status.Phase != "" && pod.Status.Phase != corev1.PodRunning {
+		return fmt.Errorf("pod %q is not running (%s)", name, pod.Status.Phase)
+	}
+	remote, err := resolvePodPort(pod, spec.ServicePort)
+	if err != nil {
+		return err
+	}
+	local := spec.LocalPort
+	if local == 0 {
+		local = remote
+	}
+	if out != nil {
+		fmt.Fprintf(out, "Forwarding pod %s/%s port %d to local %d\r\n", namespace, name, remote, local)
+	}
+	return c.portForwardPod(ctx, namespace, name, local, remote, stopCh, readyCh, out, errOut)
+}
+
+func resolvePodPort(pod *corev1.Pod, id string) (int32, error) {
+	if id == "" {
+		var declared []corev1.ContainerPort
+		for _, ct := range pod.Spec.Containers {
+			declared = append(declared, ct.Ports...)
+		}
+		if len(declared) == 1 {
+			if declared[0].Protocol != "" && declared[0].Protocol != corev1.ProtocolTCP {
+				return 0, fmt.Errorf("port-forward supports TCP pods, got %s", declared[0].Protocol)
+			}
+			return declared[0].ContainerPort, nil
+		}
+		return 0, fmt.Errorf("specify a pod port")
+	}
+	for _, ct := range pod.Spec.Containers {
+		for _, p := range ct.Ports {
+			if p.Name != "" && p.Name == id {
+				if p.Protocol != "" && p.Protocol != corev1.ProtocolTCP {
+					return 0, fmt.Errorf("port-forward supports TCP ports, got %s", p.Protocol)
+				}
+				return p.ContainerPort, nil
+			}
+		}
+	}
+	n, err := strconv.Atoi(id)
+	if err == nil && n >= 1 && n <= 65535 {
+		for _, ct := range pod.Spec.Containers {
+			for _, p := range ct.Ports {
+				if int(p.ContainerPort) == n && p.Protocol != "" && p.Protocol != corev1.ProtocolTCP {
+					return 0, fmt.Errorf("port-forward supports TCP ports, got %s", p.Protocol)
+				}
+			}
+		}
+		return int32(n), nil
+	}
+	return 0, fmt.Errorf("pod %q has no port %q", pod.Name, id)
+}
+
 func servicePortInfo(p corev1.ServicePort) ServicePort {
 	return ServicePort{
 		Name:       p.Name,

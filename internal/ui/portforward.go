@@ -72,7 +72,12 @@ func (a App) startServicePortForward(spec k8s.PortForwardSpec) (tea.Model, tea.C
 	a.setStatus("starting port-forward: "+f.display(), false)
 
 	go func() {
-		err := cl.PortForwardService(ctx, t.ns, t.name, spec, stopCh, result.ready, io.Discard, io.Discard)
+		var err error
+		if t.res.IsPod() {
+			err = cl.PortForwardPod(ctx, t.ns, t.name, spec, stopCh, result.ready, io.Discard, io.Discard)
+		} else {
+			err = cl.PortForwardService(ctx, t.ns, t.name, spec, stopCh, result.ready, io.Discard, io.Discard)
+		}
 		result.err = err
 		close(result.done)
 	}()
@@ -233,7 +238,11 @@ func (f portForward) display() string {
 	if f.localPort > 0 {
 		local = "localhost:" + itoa(int(f.localPort))
 	}
-	remote := "service/" + qualified(f.target.ns, f.target.name)
+	kind := "service"
+	if f.target.res.IsPod() {
+		kind = "pod"
+	}
+	remote := kind + "/" + qualified(f.target.ns, f.target.name)
 	if f.serviceLabel != "" {
 		remote += ":" + f.serviceLabel
 	}
