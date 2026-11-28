@@ -128,6 +128,8 @@ type App struct {
 	execTarget        target
 	pendingSelect     rowRef // row to highlight after the next successful table load
 	nodeScope         string // non-empty: the pods list is scoped to this node's pods
+	labelScope        string // non-empty: the pods list is scoped by this label selector
+	labelScopeOwner   string // human label for labelScope, e.g. "deployment/api"
 	portForwardTarget target
 	portForwardPorts  []k8s.ServicePort
 	portForwards      []portForward
@@ -273,7 +275,7 @@ func (a App) loadCmd() tea.Cmd {
 	if a.screen == screenCockpit {
 		return loadCockpitCmd(a.client, a.loadSeq)
 	}
-	return loadResourceCmd(a.client, a.loadSeq, a.res, a.namespace, a.scopeSelector())
+	return loadResourceCmd(a.client, a.loadSeq, a.res, a.namespace, a.scopeSelector(), a.scopeLabelSelector())
 }
 
 func (a App) bodyH() int {
@@ -384,7 +386,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case a.screen == screenTable && a.overlay == overlayNone && !a.loading:
 			a.loading = true
 			a.loadSeq++
-			cmds = append(cmds, loadResourceCmd(a.client, a.loadSeq, a.res, a.namespace, a.scopeSelector()), a.spin.Tick)
+			cmds = append(cmds, loadResourceCmd(a.client, a.loadSeq, a.res, a.namespace, a.scopeSelector(), a.scopeLabelSelector()), a.spin.Tick)
 		case a.screen == screenCockpit && a.overlay == overlayNone && !a.loading &&
 			time.Time(m).Sub(a.cockpitAt) >= 5*time.Second:
 			// The cockpit aggregates many lists, so refresh it less often.
@@ -597,6 +599,9 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case deploymentLogsMsg:
 		return a.handleDeploymentLogs(m)
+
+	case podSelectorMsg:
+		return a.handlePodSelector(m)
 
 	case statusMsg:
 		a.setStatus(m.text, m.err)
@@ -840,8 +845,10 @@ func (a App) updateTable(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.setStatus("filter cleared", false)
 			return a, nil
 		}
-		if a.nodeScope != "" {
+		if a.nodeScope != "" || a.labelScope != "" {
 			a.nodeScope = ""
+			a.labelScope = ""
+			a.labelScopeOwner = ""
 			a.setStatus("showing all pods", false)
 			return a.reload()
 		}
@@ -1252,7 +1259,7 @@ func (a App) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (a App) reload() (tea.Model, tea.Cmd) {
 	a.loading = true
 	a.loadSeq++
-	return a, tea.Batch(loadResourceCmd(a.client, a.loadSeq, a.res, a.namespace, a.scopeSelector()), a.spin.Tick)
+	return a, tea.Batch(loadResourceCmd(a.client, a.loadSeq, a.res, a.namespace, a.scopeSelector(), a.scopeLabelSelector()), a.spin.Tick)
 }
 
 func (a App) switchResource(ri k8s.ResourceInfo) (tea.Model, tea.Cmd) {
@@ -1267,6 +1274,8 @@ func (a *App) useResource(ri k8s.ResourceInfo) {
 	a.focus = focusMain
 	a.pendingSelect = rowRef{}
 	a.nodeScope = ""
+	a.labelScope = ""
+	a.labelScopeOwner = ""
 	a.sidebar.syncTo(ri.Key())
 	a.table.stopFilter(true)
 	a.table.resetSort()    // columns differ per resource
@@ -1430,11 +1439,11 @@ func (a App) jumpToRow(ri k8s.ResourceInfo, ns, name string) (tea.Model, tea.Cmd
 	return a.reload()
 }
 
-// gotoNodePods jumps from a node to the pods view scoped to the pods running
-// on it. Navigation only, so it needs no write access.
+// gotoNodePods jumps from a node, workload, Job, or Service to the pods view
+// scoped to its pods. Navigation only, so it needs no write access.
 func (a App) gotoNodePods() (tea.Model, tea.Cmd) {
-	if !a.res.IsNodes() {
-		a.setStatus("pods: switch to nodes first", true)
+	if !a.res.IsNodes() && !a.res.HasPodSelector() {
+		a.setStatus("pods: switch to nodes, workloads, or services first", true)
 		return a, nil
 	}
 	row, ok := a.table.selected()
@@ -1446,7 +1455,52 @@ func (a App) gotoNodePods() (tea.Model, tea.Cmd) {
 		a.setStatus("pods: pods view unavailable", true)
 		return a, nil
 	}
-	return a.scopeToNodePods(ri, row.Name)
+	if a.res.IsNodes() {
+		return a.scopeToNodePods(ri, row.Name)
+	}
+	ns := row.Namespace
+	if ns == "" {
+		ns = a.namespace
+	}
+	if ns == "" {
+		a.setStatus("pods: namespace unavailable", true)
+		return a, nil
+	}
+	a.lookupSeq++
+	a.setStatus("loading pods for "+qualified(ns, row.Name), false)
+	return a, podSelectorCmd(a.client, a.lookupSeq, a.res, ns, row.Name)
+}
+
+func (a App) handlePodSelector(m podSelectorMsg) (tea.Model, tea.Cmd) {
+	if m.client != a.client || m.seq != a.lookupSeq || a.overlay != overlayNone {
+		return a, nil
+	}
+	a.lookupSeq++
+	if m.err != nil {
+		a.setStatus("pods: "+trimErr(m.err), true)
+		return a, nil
+	}
+	ri, ok := a.client.Registry().Resolve("pods")
+	if !ok {
+		a.setStatus("pods: pods view unavailable", true)
+		return a, nil
+	}
+	return a.scopeToLabelPods(ri, m.owner, m.ns, m.selector)
+}
+
+// scopeToLabelPods switches to the pods view narrowed to a workload or service
+// label selector in its namespace.
+func (a App) scopeToLabelPods(ri k8s.ResourceInfo, owner, ns, selector string) (tea.Model, tea.Cmd) {
+	a.useResource(ri)
+	if ns != "" && a.namespace != ns {
+		if a.namespace != "" {
+			a.lastNS = a.namespace
+		}
+		a.namespace = ns
+	}
+	a.labelScope = selector
+	a.labelScopeOwner = owner
+	return a.reload()
 }
 
 // scopeToNodePods switches to the pods view narrowed to one node's pods.
@@ -1468,6 +1522,15 @@ func (a App) scopeToNodePods(ri k8s.ResourceInfo, node string) (tea.Model, tea.C
 func (a App) scopeSelector() string {
 	if a.nodeScope != "" && a.res.IsPod() {
 		return k8s.PodsOnNodeSelector(a.nodeScope)
+	}
+	return ""
+}
+
+// scopeLabelSelector returns the server-side label selector when pods are
+// scoped to a workload, Job, or Service.
+func (a App) scopeLabelSelector() string {
+	if a.labelScope != "" && a.res.IsPod() {
+		return a.labelScope
 	}
 	return ""
 }
@@ -2220,7 +2283,9 @@ func (a App) adoptClient(cl *k8s.Client) (tea.Model, tea.Cmd) {
 	if a.lastNS == "" {
 		a.lastNS = "default"
 	}
-	a.nodeScope = "" // node names are cluster-specific
+	a.nodeScope = "" // node names and selectors are cluster-specific
+	a.labelScope = ""
+	a.labelScopeOwner = ""
 	// Land on the cluster overview after a switch, the same fresh start as a cold
 	// launch, rather than carrying the old screen into a different cluster.
 	a.screen = screenCockpit
@@ -2285,6 +2350,8 @@ func (a App) openPalette() (tea.Model, tea.Cmd) {
 		}
 		if a.res.IsNodes() {
 			items = append(items, selItem{title: "Pods on node", desc: "P", id: "act:nodepods"})
+		} else if a.res.HasPodSelector() {
+			items = append(items, selItem{title: "Pods for " + strings.ToLower(a.res.Kind), desc: "P", id: "act:nodepods"})
 		}
 		if nodeOps && a.res.IsNodes() {
 			items = append(items,
@@ -2763,10 +2830,17 @@ func (a App) headerView() string {
 	if n := len(a.portForwards); n > 0 {
 		chips = append(chips, chip("pf", itoa(n)))
 	}
-	// Surface an active node scope so a narrowed list never looks like the
-	// whole set.
+	// Surface an active node or label scope so a narrowed list never looks like
+	// the whole set.
 	if a.nodeScope != "" && a.screen != screenCockpit {
 		chips = append(chips, th.HeaderKey.Render("node ")+th.Warn.Render(truncate(a.nodeScope, 24)))
+	}
+	if a.labelScope != "" && a.screen != screenCockpit {
+		label := a.labelScopeOwner
+		if label == "" {
+			label = a.labelScope
+		}
+		chips = append(chips, th.HeaderKey.Render("pods ")+th.Warn.Render(truncate(label, 28)))
 	}
 	// Surface an applied filter so a narrowed list never looks like the whole set.
 	if a.table.filterActive() && !a.table.filtering {
@@ -2999,6 +3073,9 @@ func (a App) hints() []hint {
 		if writes {
 			h = append(h, hint{"s", "scale"})
 		}
+	}
+	if a.res.HasPodSelector() {
+		h = append(h, hint{"P", "pods"})
 	}
 	if writes && a.res.Restartable() {
 		h = append(h, hint{"R", "restart"})

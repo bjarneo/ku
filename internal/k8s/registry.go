@@ -88,6 +88,20 @@ func (r ResourceInfo) IsNodes() bool {
 	return r.Group == "" && r.Resource == "nodes"
 }
 
+// HasPodSelector reports whether objects of this kind select pods via
+// spec.selector (workloads, Jobs, and Services).
+func (r ResourceInfo) HasPodSelector() bool {
+	switch r.Resource {
+	case "deployments", "statefulsets", "daemonsets", "replicasets":
+		return r.Group == "" || r.Group == "apps"
+	case "jobs":
+		return r.Group == "batch"
+	case "services":
+		return r.Group == ""
+	}
+	return false
+}
+
 // Registry is an in-memory catalog of discovered resources with alias lookup.
 type Registry struct {
 	mu    sync.RWMutex

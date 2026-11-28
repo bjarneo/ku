@@ -23,7 +23,7 @@ can run any of these and jump to any resource.
 | `d` / `y` | YAML |
 | `l` | logs (pods); `f` toggles follow |
 | `N` | jump to the pod's node |
-| `P` | list the pods on a node |
+| `P` | list the pods for a node, workload, Job, or Service |
 | `e` | edit in `$EDITOR`, then confirm apply |
 | `s` | shell into a pod, node shell on a node, or scale a workload |
 | `p` | port-forward a Pod or Service |

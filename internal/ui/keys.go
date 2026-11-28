@@ -91,7 +91,7 @@ func defaultKeys() keyMap {
 		Docs:        key.NewBinding(key.WithKeys("O"), key.WithHelp("O", "open docs")),
 		DeployLogs:  key.NewBinding(key.WithKeys("L"), key.WithHelp("L", "deployment logs")),
 		Node:        key.NewBinding(key.WithKeys("N"), key.WithHelp("N", "pod's node")),
-		NodePods:    key.NewBinding(key.WithKeys("P"), key.WithHelp("P", "node's pods")),
+		NodePods:    key.NewBinding(key.WithKeys("P"), key.WithHelp("P", "related pods")),
 
 		Focus:     key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab ←→", "switch pane")),
 		Filter:    key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter")),

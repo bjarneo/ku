@@ -86,6 +86,15 @@ type deploymentLogsMsg struct {
 	err      error
 }
 
+type podSelectorMsg struct {
+	client   *k8s.Client
+	seq      int
+	owner    string
+	ns       string
+	selector string
+	err      error
+}
+
 type servicePortsMsg struct {
 	client   *k8s.Client
 	ns, name string
@@ -231,12 +240,25 @@ func discoverCRDsCmd(cl *k8s.Client) tea.Cmd {
 	}
 }
 
-func loadResourceCmd(cl *k8s.Client, seq int, res k8s.ResourceInfo, ns, fieldSelector string) tea.Cmd {
+func loadResourceCmd(cl *k8s.Client, seq int, res k8s.ResourceInfo, ns, fieldSelector, labelSelector string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := opCtx()
 		defer cancel()
-		tbl, err := cl.ListTableWithMetrics(ctx, res, ns, fieldSelector)
+		tbl, err := cl.ListTableWithMetrics(ctx, res, ns, fieldSelector, labelSelector)
 		return resourcesLoadedMsg{client: cl, seq: seq, res: res, ns: ns, tbl: tbl, err: err}
+	}
+}
+
+func podSelectorCmd(cl *k8s.Client, seq int, res k8s.ResourceInfo, ns, name string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := opCtx()
+		defer cancel()
+		sel, err := cl.PodSelector(ctx, res, ns, name)
+		owner := res.Resource + "/" + name
+		if res.Singular != "" {
+			owner = res.Singular + "/" + name
+		}
+		return podSelectorMsg{client: cl, seq: seq, owner: owner, ns: ns, selector: sel, err: err}
 	}
 }
 

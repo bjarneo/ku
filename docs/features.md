@@ -107,15 +107,16 @@ stripped. `/` filters by regex and `w` toggles wrap.
 so you can check its capacity, pressure, and the rest of its pods without
 hunting for it. Navigation only, so it works in read-only mode.
 
-## List the pods on a node
+## List the pods for a node, workload, or Service
 
-`P` on a node switches to the pods view showing only that node's pods, across
-all namespaces. The list is narrowed server-side with a `spec.nodeName` field
-selector (the same query as `kubectl get pods -A --field-selector
-spec.nodeName=<node>`), and the header shows a `node` chip while the scope is
-active. Press `esc` to drop the scope and see all pods again; switching
-resource or context also clears it. Navigation only, so it works in read-only
-mode.
+`P` on a node switches to the pods view showing only that node's pods across
+all namespaces (a server-side `spec.nodeName=<node>` field selector). `P` on a
+Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, or Service resolves its
+label selector and switches to the pods view narrowed server-side with
+`-l <selector>` in that object's namespace. The header shows a `node` or `pods`
+chip while the scope is active, and `C` includes the matching selector flag.
+Press `esc` to drop the scope and see all pods again; switching resource or
+context also clears it. Navigation only, so it works in read-only mode.
 
 ## Port-forward a Pod or Service
 

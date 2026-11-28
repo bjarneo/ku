@@ -86,6 +86,12 @@ func (c *Client) restClientFor(gv schema.GroupVersion) (rest.Interface, error) {
 // prepends a NAMESPACE column. A non-empty fieldSelector narrows the list
 // server-side (e.g. spec.nodeName=x for the pods on one node).
 func (c *Client) ListTable(ctx context.Context, res ResourceInfo, namespace, fieldSelector string) (*Table, error) {
+	return c.ListTableFiltered(ctx, res, namespace, fieldSelector, "")
+}
+
+// ListTableFiltered fetches a resource list narrowed by optional server-side
+// fieldSelector and labelSelector queries.
+func (c *Client) ListTableFiltered(ctx context.Context, res ResourceInfo, namespace, fieldSelector, labelSelector string) (*Table, error) {
 	gv := schema.GroupVersion{Group: res.Group, Version: res.Version}
 	rc, err := c.restClientFor(gv)
 	if err != nil {
@@ -101,6 +107,9 @@ func (c *Client) ListTable(ctx context.Context, res ResourceInfo, namespace, fie
 	}
 	if fieldSelector != "" {
 		req = req.Param("fieldSelector", fieldSelector)
+	}
+	if labelSelector != "" {
+		req = req.Param("labelSelector", labelSelector)
 	}
 
 	raw, err := req.Do(ctx).Raw()

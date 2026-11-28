@@ -12,6 +12,8 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	sigsyaml "sigs.k8s.io/yaml"
@@ -197,4 +199,47 @@ func (c *Client) Namespaces(ctx context.Context) ([]string, error) {
 	}
 	sort.Strings(names)
 	return names, nil
+}
+
+// PodSelector resolves the label selector string for a workload, Job, or
+// Service so the UI can list its matching pods server-side.
+func (c *Client) PodSelector(ctx context.Context, res ResourceInfo, namespace, name string) (string, error) {
+	obj, err := c.resourceClient(res, namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return "", err
+	}
+	return podSelectorFromObject(res, obj.Object)
+}
+
+func podSelectorFromObject(res ResourceInfo, obj map[string]any) (string, error) {
+	raw, found, err := unstructured.NestedMap(obj, "spec", "selector")
+	if err != nil || !found || len(raw) == 0 {
+		return "", fmt.Errorf("%s has no pod selector", res.Kind)
+	}
+	if res.IsService() {
+		set := make(labels.Set, len(raw))
+		for k, v := range raw {
+			s, ok := v.(string)
+			if !ok {
+				continue
+			}
+			set[k] = s
+		}
+		if len(set) == 0 {
+			return "", fmt.Errorf("service has empty selector")
+		}
+		return labels.SelectorFromSet(set).String(), nil
+	}
+	var ls metav1.LabelSelector
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(raw, &ls); err != nil {
+		return "", fmt.Errorf("parse selector: %w", err)
+	}
+	sel, err := metav1.LabelSelectorAsSelector(&ls)
+	if err != nil {
+		return "", fmt.Errorf("build selector: %w", err)
+	}
+	if sel.Empty() {
+		return "", fmt.Errorf("%s has empty selector", res.Kind)
+	}
+	return sel.String(), nil
 }

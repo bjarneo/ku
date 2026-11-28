@@ -33,3 +33,32 @@ func TestApplyRejectsNamespaceChange(t *testing.T) {
 		})
 	}
 }
+
+func TestPodSelectorFromObject(t *testing.T) {
+	depRes := ResourceInfo{Group: "apps", Resource: "deployments", Kind: "Deployment", Namespaced: true}
+	svcRes := ResourceInfo{Resource: "services", Kind: "Service", Namespaced: true}
+
+	sel, err := podSelectorFromObject(depRes, map[string]any{
+		"spec": map[string]any{
+			"selector": map[string]any{
+				"matchLabels": map[string]any{"app": "api", "tier": "backend"},
+			},
+		},
+	})
+	if err != nil || sel != "app=api,tier=backend" {
+		t.Fatalf("deployment selector = (%q, %v), want app=api,tier=backend", sel, err)
+	}
+
+	sel, err = podSelectorFromObject(svcRes, map[string]any{
+		"spec": map[string]any{
+			"selector": map[string]any{"app": "web"},
+		},
+	})
+	if err != nil || sel != "app=web" {
+		t.Fatalf("service selector = (%q, %v), want app=web", sel, err)
+	}
+
+	if _, err := podSelectorFromObject(svcRes, map[string]any{"spec": map[string]any{}}); err == nil {
+		t.Fatal("expected error for service without selector")
+	}
+}

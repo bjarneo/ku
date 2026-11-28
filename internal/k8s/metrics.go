@@ -54,9 +54,9 @@ func (c *Client) recordMetricsErr(err error) {
 // ListTableWithMetrics fetches a resource table and, for pods and nodes,
 // fetches live metrics concurrently so refresh latency is one round-trip
 // instead of two or three sequential ones. Metrics remain best-effort.
-func (c *Client) ListTableWithMetrics(ctx context.Context, res ResourceInfo, namespace, fieldSelector string) (*Table, error) {
+func (c *Client) ListTableWithMetrics(ctx context.Context, res ResourceInfo, namespace, fieldSelector, labelSelector string) (*Table, error) {
 	if (!res.IsPod() && !res.IsNodes()) || c.metricsSkipped() {
-		return c.ListTable(ctx, res, namespace, fieldSelector)
+		return c.ListTableFiltered(ctx, res, namespace, fieldSelector, labelSelector)
 	}
 
 	var (
@@ -73,7 +73,7 @@ func (c *Client) ListTableWithMetrics(ctx context.Context, res ResourceInfo, nam
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		tbl, tblErr = c.ListTable(ctx, res, namespace, fieldSelector)
+		tbl, tblErr = c.ListTableFiltered(ctx, res, namespace, fieldSelector, labelSelector)
 	}()
 
 	if res.IsPod() {

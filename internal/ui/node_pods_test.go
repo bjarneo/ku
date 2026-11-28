@@ -143,3 +143,28 @@ func TestKubectlCommandIncludesNodeScope(t *testing.T) {
 		t.Fatalf("kubectl command %q missing field selector", cmd)
 	}
 }
+
+func TestScopeToLabelPodsAndEscClears(t *testing.T) {
+	th := PickTheme("ansi")
+	depRes := k8s.ResourceInfo{Group: "apps", Resource: "deployments", Kind: "Deployment", Singular: "deployment", Namespaced: true}
+	app := App{client: &k8s.Client{}, theme: th, keys: defaultKeys(), res: depRes, screen: screenTable, namespace: ""}
+	app.table = newTableView(th)
+
+	m, cmd := app.scopeToLabelPods(podsRes, "deployment/api", "prod", "app=api")
+	got := m.(App)
+	if cmd == nil {
+		t.Fatal("scopeToLabelPods returned no load command")
+	}
+	if !got.res.IsPod() || got.namespace != "prod" || got.labelScope != "app=api" || got.labelScopeOwner != "deployment/api" {
+		t.Fatalf("unexpected label scope state: res=%q ns=%q sel=%q owner=%q", got.res.Key(), got.namespace, got.labelScope, got.labelScopeOwner)
+	}
+	if kcmd := got.kubectlGetTableCommand(); !strings.Contains(kcmd, "-l app=api") {
+		t.Fatalf("kubectl command %q missing label selector", kcmd)
+	}
+
+	m, cmd = got.updateTable(mkKey("esc"))
+	got = m.(App)
+	if got.labelScope != "" || got.labelScopeOwner != "" || cmd == nil {
+		t.Fatalf("esc did not clear label scope: sel=%q owner=%q cmd=%v", got.labelScope, got.labelScopeOwner, cmd != nil)
+	}
+}

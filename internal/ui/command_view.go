@@ -116,6 +116,9 @@ func (a App) kubectlGetTableCommand() string {
 	if sel := a.scopeSelector(); sel != "" {
 		args = append(args, "--field-selector", sel)
 	}
+	if sel := a.scopeLabelSelector(); sel != "" {
+		args = append(args, "-l", sel)
+	}
 	if a.table.showWide {
 		args = append(args, "-o", "wide")
 	}
