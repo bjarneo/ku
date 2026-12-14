@@ -177,13 +177,19 @@ func loadClientConfig(contextOverride, kubeconfigPath string, imp Impersonation)
 
 	restCfg, err := cc.ClientConfig()
 	if err != nil {
-		return nil, nil, kubeconfigError(err)
+		return nil, nil, kubeconfigError(err, cc, contextOverride)
 	}
 	return cc, restCfg, nil
 }
 
-func kubeconfigError(err error) error {
+func kubeconfigError(err error, cc clientcmd.ClientConfig, contextOverride string) error {
 	if clientcmd.IsEmptyConfig(err) {
+		if contextOverride == "" {
+			raw, rawErr := cc.RawConfig()
+			if rawErr == nil && raw.CurrentContext == "" && len(raw.Contexts) > 0 {
+				return errors.New("kubeconfig has contexts but no current-context. Pass -context <name> or set current-context in this kubeconfig")
+			}
+		}
 		return errors.New("kubeconfig is empty or missing; set KUBECONFIG, pass --kubeconfig, or create ~/.kube/config")
 	}
 	return fmt.Errorf("load kubeconfig: %w", err)
