@@ -395,6 +395,14 @@ type nodeDebugReadyMsg struct {
 	err       error
 }
 
+type ephemeralDebugReadyMsg struct {
+	client    *k8s.Client
+	ns        string
+	pod       string
+	container string
+	err       error
+}
+
 // createNodeDebugCmd spawns a debug pod on the node and waits for it to run.
 // It uses a longer timeout than opCtx because the image may need pulling.
 func createNodeDebugCmd(cl *k8s.Client, ns, node string) tea.Cmd {
@@ -403,6 +411,41 @@ func createNodeDebugCmd(cl *k8s.Client, ns, node string) tea.Cmd {
 		defer cancel()
 		pod, container, err := cl.CreateNodeDebugPod(ctx, ns, node)
 		return nodeDebugReadyMsg{client: cl, ns: ns, pod: pod, container: container, node: node, err: err}
+	}
+}
+
+func attachEphemeralDebugCmd(cl *k8s.Client, ns, pod, image string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		cont, err := cl.AttachEphemeralContainer(ctx, ns, pod, "", image)
+		return ephemeralDebugReadyMsg{client: cl, ns: ns, pod: pod, container: cont, err: err}
+	}
+}
+
+func copyFromPodCmd(cl *k8s.Client, ns, pod, remotePath, localPath string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if err := cl.CopyFromPod(ctx, ns, pod, "", remotePath, localPath); err != nil {
+			return actionDoneMsg{err: err}
+		}
+		dst := localPath
+		if dst == "" {
+			dst = remotePath
+		}
+		return actionDoneMsg{text: "copied from " + pod + " -> " + dst}
+	}
+}
+
+func copyToPodCmd(cl *k8s.Client, ns, pod, localPath, remoteDir string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if err := cl.CopyToPod(ctx, ns, pod, "", localPath, remoteDir); err != nil {
+			return actionDoneMsg{err: err}
+		}
+		return actionDoneMsg{text: "copied " + localPath + " -> " + pod + ":" + remoteDir}
 	}
 }
 

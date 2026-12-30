@@ -26,6 +26,9 @@ const (
 	selRevision
 	selLogWindow
 	selLabelFilter
+	selDebugImage
+	selCopyFrom
+	selCopyTo
 )
 
 const selMaxVisible = 12

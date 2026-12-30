@@ -586,6 +586,17 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return a.startNodeExec(m)
 
+	case ephemeralDebugReadyMsg:
+		if m.client != a.client {
+			return a, nil
+		}
+		if m.err != nil {
+			a.setStatus("debug: "+trimErr(m.err), true)
+			return a, nil
+		}
+		title := "debug " + m.pod + " › " + m.container
+		return a.startExec(m.client, m.ns, m.pod, m.container, title, []string{"sh"}, nil)
+
 	case actionDoneMsg:
 		if m.err != nil {
 			a.setStatus(trimErr(m.err), true)
@@ -2634,6 +2645,66 @@ func (a App) openEvictPod() (tea.Model, tea.Cmd) {
 		evictPodCmd(a.client, row.Namespace, row.Name))
 }
 
+func (a App) openDebugPod() (tea.Model, tea.Cmd) {
+	if a.denyReadOnly("debug") {
+		return a, nil
+	}
+	if !a.res.IsPod() {
+		a.setStatus("debug: pods only", true)
+		return a, nil
+	}
+	row, ok := a.table.selected()
+	if !ok {
+		return a, nil
+	}
+	a.execTarget = target{res: a.res, ns: row.Namespace, name: row.Name}
+	items := []selItem{
+		{title: "busybox", desc: "minimal shell", id: "busybox"},
+		{title: "nicolaka/netshoot", desc: "network tools", id: "nicolaka/netshoot"},
+		{title: "alpine", desc: "apk + sh", id: "alpine"},
+		{title: "ubuntu", desc: "full userland", id: "ubuntu"},
+	}
+	a.sel.open(selDebugImage, "Debug "+row.Name, "pick or type container image", items, true)
+	a.overlay = overlaySelector
+	return a, nil
+}
+
+func (a App) openCopyFromPod() (tea.Model, tea.Cmd) {
+	if a.denyReadOnly("copy") {
+		return a, nil
+	}
+	if !a.res.IsPod() {
+		a.setStatus("copy: pods only", true)
+		return a, nil
+	}
+	row, ok := a.table.selected()
+	if !ok {
+		return a, nil
+	}
+	a.execTarget = target{res: a.res, ns: row.Namespace, name: row.Name}
+	a.sel.open(selCopyFrom, "Copy from "+row.Name, "<remote-path> [local-path]", nil, true)
+	a.overlay = overlaySelector
+	return a, nil
+}
+
+func (a App) openCopyToPod() (tea.Model, tea.Cmd) {
+	if a.denyReadOnly("copy") {
+		return a, nil
+	}
+	if !a.res.IsPod() {
+		a.setStatus("copy: pods only", true)
+		return a, nil
+	}
+	row, ok := a.table.selected()
+	if !ok {
+		return a, nil
+	}
+	a.execTarget = target{res: a.res, ns: row.Namespace, name: row.Name}
+	a.sel.open(selCopyTo, "Copy to "+row.Name, "<local-path> <remote-dir>", nil, true)
+	a.overlay = overlaySelector
+	return a, nil
+}
+
 func (a App) openToggleSuspend() (tea.Model, tea.Cmd) {
 	if a.denyReadOnly("suspend") {
 		return a, nil
@@ -2969,7 +3040,10 @@ func (a App) openPalette() (tea.Model, tea.Cmd) {
 			if writes {
 				items = append(items,
 					selItem{title: "Shell into pod", desc: "s", id: "act:shell"},
+					selItem{title: "Debug pod (ephemeral container)", desc: "", id: "act:debug"},
 					selItem{title: "Port-forward pod", desc: "p", id: "act:portforward"},
+					selItem{title: "Copy file from pod", desc: "", id: "act:copyfrom"},
+					selItem{title: "Copy file to pod", desc: "", id: "act:copyto"},
 					selItem{title: "Evict pod (honors PDB)", desc: "", id: "act:evict"},
 				)
 			}
@@ -3270,6 +3344,49 @@ func (a App) applySelection(res selResult) (tea.Model, tea.Cmd) {
 		a.stopWatch()
 		a.setStatus("label selector: "+sel, false)
 		return a.reload()
+	case selDebugImage:
+		if a.denyReadOnly("debug") {
+			return a, nil
+		}
+		image := strings.TrimSpace(res.value)
+		if res.id != "" {
+			image = res.id
+		}
+		if image == "" {
+			image = "busybox"
+		}
+		t := a.execTarget
+		a.setStatus("attaching debug container ("+image+") to "+t.name+"…", false)
+		return a, attachEphemeralDebugCmd(a.client, t.ns, t.name, image)
+	case selCopyFrom:
+		if a.denyReadOnly("copy") {
+			return a, nil
+		}
+		fields := strings.Fields(res.value)
+		if len(fields) == 0 {
+			a.setStatus("copy: enter <remote-path> [local-path]", true)
+			return a, nil
+		}
+		remote := fields[0]
+		local := ""
+		if len(fields) > 1 {
+			local = fields[1]
+		}
+		t := a.execTarget
+		a.setStatus("copying "+remote+" from "+t.name+"…", false)
+		return a, copyFromPodCmd(a.client, t.ns, t.name, remote, local)
+	case selCopyTo:
+		if a.denyReadOnly("copy") {
+			return a, nil
+		}
+		fields := strings.Fields(res.value)
+		if len(fields) < 2 {
+			a.setStatus("copy: enter <local-path> <remote-dir>", true)
+			return a, nil
+		}
+		t := a.execTarget
+		a.setStatus("copying "+fields[0]+" to "+t.name+":"+fields[1]+"…", false)
+		return a, copyToPodCmd(a.client, t.ns, t.name, fields[0], fields[1])
 	}
 	return a, nil
 }
@@ -3326,6 +3443,12 @@ func (a App) applyPalette(id string) (tea.Model, tea.Cmd) {
 		return a.openDeploymentLogs()
 	case "act:shell":
 		return a.openShell()
+	case "act:debug":
+		return a.openDebugPod()
+	case "act:copyfrom":
+		return a.openCopyFromPod()
+	case "act:copyto":
+		return a.openCopyToPod()
 	case "act:portforward":
 		return a.openServicePortForward()
 	case "act:nodeshell":
