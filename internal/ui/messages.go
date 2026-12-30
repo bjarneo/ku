@@ -47,6 +47,7 @@ type detailLoadedMsg struct {
 	ns, name string
 	title    string
 	yaml     string
+	describe bool
 	err      error
 }
 
@@ -305,6 +306,19 @@ func loadDetailCmd(cl *k8s.Client, seq int, res k8s.ResourceInfo, ns, name strin
 			title = ns + "/" + name
 		}
 		return detailLoadedMsg{client: cl, seq: seq, res: res, ns: ns, name: name, title: title, yaml: y, err: err}
+	}
+}
+
+func loadDescribeCmd(cl *k8s.Client, seq int, res k8s.ResourceInfo, ns, name string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := opCtx()
+		defer cancel()
+		body, err := cl.Describe(ctx, res, ns, name)
+		title := "describe " + res.Resource + "/" + name
+		if ns != "" {
+			title = "describe " + ns + "/" + name
+		}
+		return detailLoadedMsg{client: cl, seq: seq, res: res, ns: ns, name: name, title: title, yaml: body, describe: true, err: err}
 	}
 }
 

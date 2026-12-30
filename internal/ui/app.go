@@ -487,6 +487,8 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.ns == a.detailTarget.ns && m.name == a.detailTarget.name {
 			if m.err != nil {
 				a.detail.setMessage(m.title, "Error: "+m.err.Error())
+			} else if m.describe {
+				a.detail.setDescribe(m.title, m.yaml)
 			} else {
 				a.detail.setYAML(m.title, m.yaml)
 			}
@@ -1004,7 +1006,9 @@ func (a App) updateMainKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case key.Matches(msg, a.keys.Enter):
 		return a.openConfig()
-	case key.Matches(msg, a.keys.Describe, a.keys.YAML):
+	case key.Matches(msg, a.keys.Describe):
+		return a.openDescribe()
+	case key.Matches(msg, a.keys.YAML):
 		return a.openDetail()
 	case key.Matches(msg, a.keys.Logs):
 		return a.openLogs()
@@ -1142,7 +1146,9 @@ func (a App) updateConfig(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, a.keys.Back) || msg.String() == "q":
 		a.screen = screenTable
 		return a, nil
-	case key.Matches(msg, a.keys.Describe, a.keys.YAML):
+	case key.Matches(msg, a.keys.Describe):
+		return a.openDescribeTarget(a.configTarget)
+	case key.Matches(msg, a.keys.YAML):
 		return a.openDetailTarget(a.configTarget)
 	case key.Matches(msg, a.keys.Edit):
 		return a.editTarget(a.configTarget)
@@ -1173,6 +1179,10 @@ func (a App) updateDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	case key.Matches(msg, a.keys.Enter):
 		return a.openConfigTarget(a.detailTarget)
+	case key.Matches(msg, a.keys.Describe) && !a.detail.describe:
+		return a.openDescribeTarget(a.detailTarget)
+	case key.Matches(msg, a.keys.YAML) && a.detail.describe:
+		return a.openDetailTarget(a.detailTarget)
 	case key.Matches(msg, a.keys.Edit):
 		return a.editTarget(a.detailTarget)
 	case key.Matches(msg, a.keys.DeployLogs):
@@ -1446,6 +1456,28 @@ func (a App) openDetail() (tea.Model, tea.Cmd) {
 	return a.openDetailTarget(target{res: a.res, ns: row.Namespace, name: row.Name})
 }
 
+func (a App) openDescribe() (tea.Model, tea.Cmd) {
+	row, ok := a.table.selected()
+	if !ok {
+		return a, nil
+	}
+	return a.openDescribeTarget(target{res: a.res, ns: row.Namespace, name: row.Name})
+}
+
+func (a App) openDescribeTarget(t target) (tea.Model, tea.Cmd) {
+	if t.name == "" {
+		return a, nil
+	}
+	a.lookupSeq++
+	a.detailTarget = t
+	a.screen = screenDetail
+	a.detail.describe = true
+	a.detail.setMessage("describe "+t.name, "loading…")
+	a.loading = false
+	a.loadSeq++
+	return a, loadDescribeCmd(a.client, a.loadSeq, t.res, t.ns, t.name)
+}
+
 func (a App) openDetailTarget(t target) (tea.Model, tea.Cmd) {
 	if t.name == "" {
 		return a, nil
@@ -1453,6 +1485,7 @@ func (a App) openDetailTarget(t target) (tea.Model, tea.Cmd) {
 	a.lookupSeq++
 	a.detailTarget = t
 	a.screen = screenDetail
+	a.detail.describe = false
 	a.detail.setMessage(t.name, "loading…")
 	// Bumping loadSeq abandons any in-flight table/cockpit refresh: its response
 	// will now fail the seq guard and never clear a.loading. Clear it here so the
@@ -2766,7 +2799,9 @@ func (a App) applyPalette(id string) (tea.Model, tea.Cmd) {
 	switch id {
 	case "act:config":
 		return a.openConfig()
-	case "act:describe", "act:yaml":
+	case "act:describe":
+		return a.openDescribe()
+	case "act:yaml":
 		return a.openDetail()
 	case "act:edit":
 		return a.openEdit()
@@ -3213,6 +3248,11 @@ func (a App) hints() []hint {
 		return append(h, editModeHint, hint{"O", "docs"}, hint{"esc", "back"})
 	case screenDetail:
 		h := []hint{{"↑↓", "scroll"}, {"enter", "config"}}
+		if a.detail.describe {
+			h = append(h, hint{"y", "yaml"})
+		} else {
+			h = append(h, hint{"d", "describe"})
+		}
 		if a.detailTarget.res.SupportsWorkloadLogs() {
 			h = append(h, hint{"L", "all logs"})
 		}

@@ -108,3 +108,20 @@ func TestDetailKeepsPaneBorders(t *testing.T) {
 	}
 	t.Fatalf("detail row should keep the pane border: %q", out)
 }
+
+func TestDetailDescribeAndYAMLToggle(t *testing.T) {
+	d := newDetailView(PickTheme("tokyonight"))
+	d.setSize(80, 20)
+	d.setDescribe("describe default/api", "Name: api\nEvents:\n  Warning BackOff\n")
+	if !d.describe {
+		t.Fatal("setDescribe should set describe=true")
+	}
+	plain := d.copyAll()
+	if !strings.Contains(plain, "Name: api") || !strings.Contains(plain, "Warning BackOff") {
+		t.Fatalf("unexpected describe copyAll: %q", plain)
+	}
+	d.setYAML("default/api", "kind: Pod\n")
+	if d.describe {
+		t.Fatal("setYAML should set describe=false")
+	}
+}

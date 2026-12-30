@@ -34,6 +34,15 @@ func TestKubectlObjectCommandUsesContextNamespaceAndGroup(t *testing.T) {
 	if got != want {
 		t.Fatalf("kubectlGetObjectCommand() = %q; want %q", got, want)
 	}
+
+	app.screen = screenDetail
+	app.detailTarget = target
+	app.detail.describe = true
+	gotDesc := app.kubectlCommand()
+	wantDesc := "kubectl --context kind-ku-demo describe deployments.apps frontend -n default"
+	if gotDesc != wantDesc {
+		t.Fatalf("kubectlCommand() in describe mode = %q; want %q", gotDesc, wantDesc)
+	}
 }
 
 func TestKubectlLogsCommand(t *testing.T) {

@@ -74,6 +74,9 @@ func (a App) kubectlCommand() string {
 		}
 	case screenDetail:
 		if a.detailTarget.name != "" {
+			if a.detail.describe {
+				return a.kubectlDescribeCommand(a.detailTarget)
+			}
 			return a.kubectlGetObjectCommand(a.detailTarget)
 		}
 	case screenLogs:
@@ -129,6 +132,12 @@ func (a App) kubectlGetObjectCommand(t target) string {
 	args := append(a.kubectlBaseArgs(), "get", kubectlResource(t.res), t.name)
 	args = append(args, kubectlObjectNamespaceArgs(t.res, t.ns, a.namespace)...)
 	args = append(args, "-o", "yaml")
+	return shellJoin(args)
+}
+
+func (a App) kubectlDescribeCommand(t target) string {
+	args := append(a.kubectlBaseArgs(), "describe", kubectlResource(t.res), t.name)
+	args = append(args, kubectlObjectNamespaceArgs(t.res, t.ns, a.namespace)...)
 	return shellJoin(args)
 }
 
