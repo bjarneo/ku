@@ -98,6 +98,13 @@ type podSelectorMsg struct {
 	err      error
 }
 
+type ownerTargetMsg struct {
+	client *k8s.Client
+	seq    int
+	target k8s.OwnerTarget
+	err    error
+}
+
 type servicePortsMsg struct {
 	client   *k8s.Client
 	ns, name string
@@ -301,6 +308,15 @@ func podSelectorCmd(cl *k8s.Client, seq int, res k8s.ResourceInfo, ns, name stri
 			owner = res.Singular + "/" + name
 		}
 		return podSelectorMsg{client: cl, seq: seq, owner: owner, ns: ns, selector: sel, err: err}
+	}
+}
+
+func ownerTargetCmd(cl *k8s.Client, seq int, res k8s.ResourceInfo, ns, name string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := opCtx()
+		defer cancel()
+		target, err := cl.ResolveOwnerTarget(ctx, res, ns, name)
+		return ownerTargetMsg{client: cl, seq: seq, target: target, err: err}
 	}
 }
 

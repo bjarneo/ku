@@ -71,6 +71,18 @@ type rowRef struct {
 	name string
 }
 
+// navSnapshot records a previous screen/resource/scope so Backspace can return
+// to it after following links like N, P, u, or :.
+type navSnapshot struct {
+	screen          screen
+	res             k8s.ResourceInfo
+	namespace       string
+	nodeScope       string
+	labelScope      string
+	labelScopeOwner string
+	selected        rowRef
+}
+
 // App is the root Bubble Tea model.
 type App struct {
 	client  *k8s.Client
@@ -96,9 +108,11 @@ type App struct {
 	width, height int // usable area, inside the outer gutter
 	gutter        int // equal padding (cells) on every side
 
-	res       k8s.ResourceInfo
-	namespace string // "" means all namespaces
-	lastNS    string // remembered specific namespace for the all-ns toggle
+	res        k8s.ResourceInfo
+	namespace  string // "" means all namespaces
+	lastNS     string // remembered specific namespace for the all-ns toggle
+	pinnedNS   []string
+	navHistory []navSnapshot
 
 	screen  screen
 	focus   focusKind
@@ -250,6 +264,9 @@ func (a App) adoptStartup(m startupReadyMsg) (tea.Model, tea.Cmd) {
 		if a.saved.Namespace != "" {
 			a.lastNS = a.saved.Namespace
 		}
+	}
+	if a.hasSaved && len(a.saved.PinnedNamespaces) > 0 {
+		a.pinnedNS = append([]string(nil), a.saved.PinnedNamespaces...)
 	}
 	if a.opts.Resource != "" {
 		if ri, ok := m.client.Registry().Resolve(a.opts.Resource); ok {
@@ -520,8 +537,20 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				a.overlay = overlayNone
 				return a, nil
 			}
-			items := []selItem{{title: "all namespaces", desc: "*", id: "*"}}
+			items := []selItem{{title: "all namespaces", desc: "0 · *", id: "*"}}
+			pinnedSet := make(map[string]bool, len(a.pinnedNS))
+			for idx, pn := range a.pinnedNS {
+				pinnedSet[pn] = true
+				desc := "★ pinned"
+				if idx < 9 {
+					desc = itoa(idx+1) + " · ★ pinned"
+				}
+				items = append(items, selItem{title: pn, desc: desc, id: pn})
+			}
 			for _, n := range m.names {
+				if pinnedSet[n] {
+					continue
+				}
 				items = append(items, selItem{title: n, id: n})
 			}
 			a.sel.setItems(items)
@@ -661,6 +690,9 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case podSelectorMsg:
 		return a.handlePodSelector(m)
+
+	case ownerTargetMsg:
+		return a.handleOwnerTarget(m)
 
 	case statusMsg:
 		a.setStatus(m.text, m.err)
@@ -945,10 +977,18 @@ func (a App) updateTable(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.focus = toggleFocus(a.focus)
 		}
 		return a, nil
+	case key.Matches(msg, a.keys.NavBack):
+		return a.popNavHistory()
 	case key.Matches(msg, a.keys.Filter):
 		a.focus = focusMain
 		a.table.startFilter()
 		return a, nil
+	case key.Matches(msg, a.keys.LabelFilter):
+		return a.openLabelFilter()
+	default:
+		if handled, model, cmd := a.handlePinnedNSKey(msg); handled {
+			return model, cmd
+		}
 	}
 
 	if a.focus == focusSidebar {
@@ -1022,6 +1062,8 @@ func (a App) updateMainKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a.gotoPodNode()
 	case key.Matches(msg, a.keys.NodePods):
 		return a.gotoNodePods()
+	case key.Matches(msg, a.keys.Owner):
+		return a.gotoOwner()
 	case key.Matches(msg, a.keys.PortForward):
 		return a.openServicePortForward()
 	case key.Matches(msg, a.keys.Edit):
@@ -1435,7 +1477,60 @@ func (a App) reload() (tea.Model, tea.Cmd) {
 }
 
 func (a App) switchResource(ri k8s.ResourceInfo) (tea.Model, tea.Cmd) {
+	a.pushNavHistory()
 	a.useResource(ri)
+	return a.reload()
+}
+
+func (a *App) pushNavHistory() {
+	if a.screen != screenTable && a.screen != screenCockpit {
+		return
+	}
+	var sel rowRef
+	if a.screen == screenTable {
+		if r, ok := a.table.selected(); ok {
+			sel = rowRef{ns: r.Namespace, name: r.Name}
+		}
+	}
+	snap := navSnapshot{
+		screen:          a.screen,
+		res:             a.res,
+		namespace:       a.namespace,
+		nodeScope:       a.nodeScope,
+		labelScope:      a.labelScope,
+		labelScopeOwner: a.labelScopeOwner,
+		selected:        sel,
+	}
+	if len(a.navHistory) >= 32 {
+		a.navHistory = append(a.navHistory[:0], a.navHistory[1:]...)
+	}
+	a.navHistory = append(a.navHistory, snap)
+}
+
+func (a App) popNavHistory() (tea.Model, tea.Cmd) {
+	if len(a.navHistory) == 0 {
+		a.setStatus("no previous view", false)
+		return a, nil
+	}
+	snap := a.navHistory[len(a.navHistory)-1]
+	a.navHistory = a.navHistory[:len(a.navHistory)-1]
+	a.stopWatch()
+	a.lookupSeq++
+	if snap.screen == screenCockpit {
+		a.screen = screenCockpit
+		a.focus = focusMain
+		a.sidebar.syncTo(overviewKey)
+		return a.reloadCockpit()
+	}
+	a.useResource(snap.res)
+	a.namespace = snap.namespace
+	if snap.namespace != "" {
+		a.lastNS = snap.namespace
+	}
+	a.nodeScope = snap.nodeScope
+	a.labelScope = snap.labelScope
+	a.labelScopeOwner = snap.labelScopeOwner
+	a.pendingSelect = snap.selected
 	return a.reload()
 }
 
@@ -1458,6 +1553,7 @@ func (a *App) useResource(ri k8s.ResourceInfo) {
 }
 
 func (a App) switchToCockpit() (tea.Model, tea.Cmd) {
+	a.pushNavHistory()
 	a.stopWatch()
 	a.lookupSeq++
 	a.screen = screenCockpit
@@ -1632,6 +1728,7 @@ func (a App) gotoPodNode() (tea.Model, tea.Cmd) {
 
 // jumpToRow switches to a resource and highlights one row once it loads.
 func (a App) jumpToRow(ri k8s.ResourceInfo, ns, name string) (tea.Model, tea.Cmd) {
+	a.pushNavHistory()
 	a.useResource(ri)
 	a.pendingSelect = rowRef{ns: ns, name: name} // after useResource, which clears it
 	return a.reload()
@@ -1689,6 +1786,7 @@ func (a App) handlePodSelector(m podSelectorMsg) (tea.Model, tea.Cmd) {
 // scopeToLabelPods switches to the pods view narrowed to a workload or service
 // label selector in its namespace.
 func (a App) scopeToLabelPods(ri k8s.ResourceInfo, owner, ns, selector string) (tea.Model, tea.Cmd) {
+	a.pushNavHistory()
 	a.useResource(ri)
 	if ns != "" && a.namespace != ns {
 		if a.namespace != "" {
@@ -1703,6 +1801,7 @@ func (a App) scopeToLabelPods(ri k8s.ResourceInfo, owner, ns, selector string) (
 
 // scopeToNodePods switches to the pods view narrowed to one node's pods.
 func (a App) scopeToNodePods(ri k8s.ResourceInfo, node string) (tea.Model, tea.Cmd) {
+	a.pushNavHistory()
 	a.useResource(ri)
 	// A node's pods span every namespace, so widen the list cluster-wide.
 	// Not persisted: the change is a navigation side effect, not a namespace
@@ -1724,13 +1823,122 @@ func (a App) scopeSelector() string {
 	return ""
 }
 
-// scopeLabelSelector returns the server-side label selector when pods are
-// scoped to a workload, Job, or Service.
+// scopeLabelSelector returns the server-side label selector when active. When
+// labelScopeOwner is set (from P on a workload/Service), it applies only to
+// pods; otherwise it is a user-entered -l filter for the current resource.
 func (a App) scopeLabelSelector() string {
-	if a.labelScope != "" && a.res.IsPod() {
-		return a.labelScope
+	if a.labelScope == "" {
+		return ""
 	}
-	return ""
+	if a.labelScopeOwner != "" && !a.res.IsPod() {
+		return ""
+	}
+	return a.labelScope
+}
+
+func (a App) openLabelFilter() (tea.Model, tea.Cmd) {
+	items := []selItem{}
+	if a.labelScope != "" && a.labelScopeOwner == "" {
+		items = append(items, selItem{title: "Clear label selector", desc: a.labelScope, id: "__clear__"})
+	}
+	a.sel.open(selLabelFilter, "Label selector (-l)", "e.g. app=api,env=prod", items, true)
+	a.overlay = overlaySelector
+	return a, nil
+}
+
+func (a App) gotoOwner() (tea.Model, tea.Cmd) {
+	row, ok := a.table.selected()
+	if !ok {
+		return a, nil
+	}
+	a.lookupSeq++
+	a.setStatus("finding owner for "+row.Name+"…", false)
+	return a, ownerTargetCmd(a.client, a.lookupSeq, a.res, row.Namespace, row.Name)
+}
+
+func (a App) handleOwnerTarget(m ownerTargetMsg) (tea.Model, tea.Cmd) {
+	if m.client != a.client || m.seq != a.lookupSeq {
+		return a, nil
+	}
+	if m.err != nil {
+		a.setStatus(trimErr(m.err), true)
+		return a, nil
+	}
+	ri, ok := a.client.Registry().Resolve(m.target.ResourceQuery)
+	if !ok {
+		a.setStatus("owner resource "+m.target.ResourceQuery+" not in catalog", true)
+		return a, nil
+	}
+	a.pushNavHistory()
+	a.useResource(ri)
+	if ri.Namespaced && m.target.Namespace != "" {
+		a.namespace = m.target.Namespace
+		a.lastNS = m.target.Namespace
+	}
+	a.pendingSelect = rowRef{ns: m.target.Namespace, name: m.target.Name}
+	a.setStatus("→ "+ri.Resource+"/"+m.target.Name, false)
+	return a.reload()
+}
+
+func (a App) isPinnedNS(ns string) bool {
+	for _, p := range a.pinnedNS {
+		if p == ns {
+			return true
+		}
+	}
+	return false
+}
+
+func (a App) togglePinNamespace() (tea.Model, tea.Cmd) {
+	if a.namespace == "" {
+		a.setStatus("select a specific namespace first to pin it", true)
+		return a, nil
+	}
+	for i, p := range a.pinnedNS {
+		if p == a.namespace {
+			a.pinnedNS = append(a.pinnedNS[:i], a.pinnedNS[i+1:]...)
+			a.persist()
+			a.setStatus("unpinned namespace "+a.namespace, false)
+			return a, nil
+		}
+	}
+	a.pinnedNS = append(a.pinnedNS, a.namespace)
+	a.persist()
+	a.setStatus("pinned namespace "+a.namespace, false)
+	return a, nil
+}
+
+func (a App) handlePinnedNSKey(msg tea.KeyMsg) (bool, tea.Model, tea.Cmd) {
+	s := msg.String()
+	if len(s) != 1 || s[0] < '0' || s[0] > '9' {
+		return false, a, nil
+	}
+	if s[0] == '0' {
+		if a.namespace == "" {
+			return true, a, nil
+		}
+		a.stopWatch()
+		a.table.clearMarks()
+		a.lastNS = a.namespace
+		a.namespace = ""
+		a.persist()
+		a.setStatus("all namespaces", false)
+		m, cmd := a.reload()
+		return true, m, cmd
+	}
+	idx := int(s[0] - '1')
+	if idx >= len(a.pinnedNS) {
+		return false, a, nil
+	}
+	targetNS := a.pinnedNS[idx]
+	a.stopWatch()
+	a.table.clearMarks()
+	a.namespace = targetNS
+	a.lastNS = targetNS
+	a.persist()
+	a.setStatus("namespace "+targetNS, false)
+	m, cmd := a.reload()
+	return true, m, cmd
 }
 
 func (a App) openDeploymentLogs() (tea.Model, tea.Cmd) {
@@ -2692,6 +2900,7 @@ func (a App) adoptClient(cl *k8s.Client) (tea.Model, tea.Cmd) {
 	a.nodeScope = "" // node names and selectors are cluster-specific
 	a.labelScope = ""
 	a.labelScopeOwner = ""
+	a.navHistory = nil
 	// Land on the cluster overview after a switch, the same fresh start as a cold
 	// launch, rather than carrying the old screen into a different cluster.
 	a.screen = screenCockpit
@@ -2729,6 +2938,7 @@ func (a App) openPalette() (tea.Model, tea.Cmd) {
 			selItem{title: "Open config for " + row.Name, desc: "enter", id: "act:config"},
 			selItem{title: "Describe " + row.Name, desc: "d", id: "act:describe"},
 			selItem{title: "View YAML", desc: "y", id: "act:yaml"},
+			selItem{title: "Go to owner", desc: "u", id: "act:owner"},
 		)
 		if writes {
 			delTitle := "Delete " + row.Name
@@ -2815,15 +3025,22 @@ func (a App) openPalette() (tea.Model, tea.Cmd) {
 	if n := len(a.portForwards); n > 0 {
 		portForwardDesc = itoa(n) + " active"
 	}
+	pinNSItem := selItem{title: "Pin current namespace", desc: a.namespace, id: "cmd:pinns"}
+	if a.namespace != "" && a.isPinnedNS(a.namespace) {
+		pinNSItem = selItem{title: "Unpin current namespace", desc: a.namespace, id: "cmd:pinns"}
+	}
 	items = append(items,
 		editModeItem,
 		selItem{title: "Port-forwards", desc: portForwardDesc, id: "cmd:portforwards"},
 		selItem{title: "Open Kubernetes docs", desc: "O", id: "cmd:docs"},
 		selItem{title: "Jump to resource", desc: ":", id: "cmd:jump"},
 		selItem{title: "Filter list", desc: "/", id: "cmd:filter"},
+		selItem{title: "Filter by label selector", desc: "F", id: "cmd:labelfilter"},
+		selItem{title: "Previous view", desc: "bksp", id: "cmd:navback"},
 		selItem{title: "Show kubectl command", desc: "C", id: "cmd:kubectl"},
 		selItem{title: "Refresh", desc: "r", id: "cmd:refresh"},
 		selItem{title: "Switch namespace", desc: "n", id: "cmd:namespace"},
+		pinNSItem,
 		selItem{title: "All namespaces", desc: "a", id: "cmd:allns"},
 		selItem{title: "Switch context", desc: "c", id: "cmd:context"},
 		selItem{title: "Toggle wide columns", desc: "w", id: "cmd:wide"},
@@ -3039,6 +3256,20 @@ func (a App) applySelection(res selResult) (tea.Model, tea.Cmd) {
 			return a.startPodLogsOpts(a.logs.ns, a.logs.pod, a.logs.cont, a.logs.previousAvailable, opts)
 		}
 		return a, nil
+	case selLabelFilter:
+		sel := strings.TrimSpace(res.value)
+		if res.id == "__clear__" || sel == "" {
+			a.labelScope = ""
+			a.labelScopeOwner = ""
+			a.stopWatch()
+			a.setStatus("label filter cleared", false)
+			return a.reload()
+		}
+		a.labelScope = sel
+		a.labelScopeOwner = ""
+		a.stopWatch()
+		a.setStatus("label selector: "+sel, false)
+		return a.reload()
 	}
 	return a, nil
 }
@@ -3089,6 +3320,8 @@ func (a App) applyPalette(id string) (tea.Model, tea.Cmd) {
 		return a.gotoPodNode()
 	case "act:nodepods":
 		return a.gotoNodePods()
+	case "act:owner":
+		return a.gotoOwner()
 	case "act:deploylogs":
 		return a.openDeploymentLogs()
 	case "act:shell":
@@ -3113,6 +3346,12 @@ func (a App) applyPalette(id string) (tea.Model, tea.Cmd) {
 		a.focus = focusMain
 		a.table.startFilter()
 		return a, nil
+	case "cmd:labelfilter":
+		return a.openLabelFilter()
+	case "cmd:navback":
+		return a.popNavHistory()
+	case "cmd:pinns":
+		return a.togglePinNamespace()
 	case "cmd:editmode":
 		return a.toggleEditMode()
 	case "cmd:kubectl":
@@ -3345,11 +3584,11 @@ func (a App) headerView() string {
 		chips = append(chips, th.HeaderKey.Render("node ")+th.Warn.Render(truncate(a.nodeScope, 24)))
 	}
 	if a.labelScope != "" && a.screen != screenCockpit {
-		label := a.labelScopeOwner
-		if label == "" {
-			label = a.labelScope
+		if a.labelScopeOwner != "" {
+			chips = append(chips, th.HeaderKey.Render("pods ")+th.Warn.Render(truncate(a.labelScopeOwner, 28)))
+		} else {
+			chips = append(chips, th.HeaderKey.Render("label ")+th.Warn.Render(truncate(a.labelScope, 28)))
 		}
-		chips = append(chips, th.HeaderKey.Render("pods ")+th.Warn.Render(truncate(label, 28)))
 	}
 	// Surface an applied filter so a narrowed list never looks like the whole set.
 	if a.table.filterActive() && !a.table.filtering {
@@ -3687,7 +3926,15 @@ func trimErr(err error) string {
 	return truncate(s, limit)
 }
 
-// persist remembers the current context, namespace, and theme for the next launch.
+// persist remembers the current context, namespace, pinned namespaces, and theme.
 func (a App) persist() {
-	saveState(savedState{Context: a.client.ContextName, Namespace: a.namespace, Theme: a.theme.Name})
+	if a.client == nil {
+		return
+	}
+	saveState(savedState{
+		Context:          a.client.ContextName,
+		Namespace:        a.namespace,
+		Theme:            a.theme.Name,
+		PinnedNamespaces: a.pinnedNS,
+	})
 }

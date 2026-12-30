@@ -25,6 +25,7 @@ const (
 	selPortForward
 	selRevision
 	selLogWindow
+	selLabelFilter
 )
 
 const selMaxVisible = 12

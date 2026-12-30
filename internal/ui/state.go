@@ -9,9 +9,10 @@ import (
 // savedState remembers the last context, namespace, and theme so the next
 // launch resumes where you left off. None of the values are sensitive.
 type savedState struct {
-	Context   string `json:"context"`
-	Namespace string `json:"namespace"`
-	Theme     string `json:"theme"`
+	Context          string   `json:"context"`
+	Namespace        string   `json:"namespace"`
+	Theme            string   `json:"theme"`
+	PinnedNamespaces []string `json:"pinnedNamespaces,omitempty"`
 }
 
 func stateFile() (string, error) {
