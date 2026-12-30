@@ -20,11 +20,13 @@ can run any of these and jump to any resource.
 | Key | Action |
 | --- | --- |
 | `Enter` | config summary |
-| `d` / `y` | YAML |
-| `l` | logs (pods); `f` toggles follow, `T` toggles timestamps |
+| `d` | describe object (structured metadata, containers, conditions, events) |
+| `y` | YAML |
+| `l` | logs (pods); `f` follow, `T` timestamps, `J` JSON format, `t` range |
 | `L` | aggregated logs (deployments, statefulsets, daemonsets, jobs) |
 | `N` | jump to the pod's node |
 | `P` | list the pods for a node, workload, Job, or Service |
+| `u` | jump to the object's controlling owner (or PVC to PV, Service to Endpoints) |
 | `e` | edit in `$EDITOR`, then confirm apply |
 | `s` | shell into a pod, node shell on a node, or scale a workload |
 | `p` | port-forward a Pod or Service |
@@ -32,7 +34,8 @@ can run any of these and jump to any resource.
 | `t` | trigger a CronJob once (with confirm) |
 | `K` | cordon / uncordon a node (with confirm) |
 | `D` | drain a node: cordon and evict its pods (with confirm) |
-| `x` / `Delete` | delete (with confirm) |
+| `Space` | toggle multi-select mark on the current row |
+| `x` / `Delete` | delete selected row or multi-selected rows (with confirm) |
 | `X` | delete all displayed rows (with confirm) |
 | `O` | open Kubernetes docs for the current resource, when known |
 
@@ -65,10 +68,13 @@ place, the same as `kubectl drain --ignore-daemonsets`.
 | `Ctrl+K` | command palette |
 | `Shift+E` | toggle edit mode / read-only mode |
 | `/` | filter the current table (`Enter` or `↑`/`↓` confirms, `esc` clears) |
+| `F` | filter the current table server-side with a label selector (`-l`) |
+| `Backspace` | return to the previous resource view in navigation history |
 | `S` | sort by a column (re-pick to flip direction) |
 | `r` / `Ctrl+r` | refresh now |
 | `w` | toggle wide columns |
 | `n` | switch namespace |
+| `1`..`9` / `0` | switch to pinned namespace `1`..`9` or `0` for all namespaces |
 | `a` | toggle all namespaces |
 | `c` | switch context |
 | `C` | show the equivalent `kubectl` command |
@@ -84,10 +90,10 @@ until edit mode is enabled with `Shift+E` or the command palette.
 
 | Context | Keys |
 | --- | --- |
-| Logs | `p` current / previous instance when available, `f` follow current logs, `T` toggle timestamps, `/` filter (regex, `Enter` or `↑`/`↓` confirms), `w` (or `Ctrl+w` while filtering) wrap / truncate lines, `c` copy all, `Ctrl+l` clear, `v` select lines, `g` / `G` top / bottom, `esc` back |
+| Logs | `p` current / previous instance when available, `f` follow current logs, `T` toggle timestamps, `J` toggle JSON formatting, `t` choose `--tail` / `--since` range, `/` filter (regex), `Ctrl+f` search in context (`n`/`N` next/prev), `w` (or `Ctrl+w` while filtering) wrap / truncate lines, `c` copy all, `S` save to file, `Ctrl+l` clear, `v` select lines, `g` / `G` top / bottom, `esc` back |
 | Logs (selecting) | `↑` / `↓` (and `g` / `G`, page keys) move the cursor, `m` mark, `y` / `Enter` copy, `esc` cancel |
-| Config summary | scroll, `d` / `y` YAML, `e` edit, `t` trigger CronJob, `esc` back |
-| Detail (YAML) | scroll, `Enter` config, `e` edit, `t` trigger CronJob, `esc` back |
+| Config summary | scroll, `d` describe, `y` YAML, `Ctrl+f` search, `S` save to file, `e` edit, `t` trigger CronJob, `esc` back |
+| Detail (Describe / YAML) | scroll, `Enter` config, `d` describe, `y` YAML, `Ctrl+f` search, `S` save to file, `e` edit, `t` trigger CronJob, `esc` back |
 | Shell / editor | keys go to the program; `Ctrl+Shift+V` pastes in shell mode; `Ctrl+V` is passed through; `Ctrl+\` detaches (cancels an edit) |
 | Command overlay | `y` / `c` / `Enter` copies to clipboard; `C`, `q`, or `esc` closes |
 | Pickers / palette | move, type to filter, `Enter` select, `esc` cancel |

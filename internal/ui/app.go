@@ -150,6 +150,7 @@ type App struct {
 	portForwardPorts  []k8s.ServicePort
 	portForwards      []portForward
 	nextPortForwardID int
+	helmReleases      []k8s.HelmRelease
 	themeBase         Theme // theme to restore on theme-picker cancel
 
 	logSession       int
@@ -565,6 +566,12 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case revisionsMsg:
 		return a.handleRevisions(m)
+
+	case helmReleasesMsg:
+		return a.handleHelmReleases(m)
+
+	case accessCheckMsg:
+		return a.handleAccessCheck(m)
 
 	case portForwardReadyMsg:
 		return a.handlePortForwardReady(m)
@@ -2705,6 +2712,109 @@ func (a App) openCopyToPod() (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
+func (a App) openHelmReleases() (tea.Model, tea.Cmd) {
+	a.lookupSeq++
+	a.sel.openLoading(selHelm, "Helm releases", "release or chart")
+	a.overlay = overlaySelector
+	return a, helmReleasesCmd(a.client, a.lookupSeq, a.namespace)
+}
+
+func (a App) handleHelmReleases(m helmReleasesMsg) (tea.Model, tea.Cmd) {
+	if m.client != a.client || m.seq != a.lookupSeq {
+		return a, nil
+	}
+	if a.overlay != overlaySelector || a.sel.kind != selHelm {
+		return a, nil
+	}
+	if m.err != nil {
+		a.overlay = overlayNone
+		a.setStatus("helm: "+trimErr(m.err), true)
+		return a, nil
+	}
+	a.helmReleases = m.releases
+	items := make([]selItem, 0, len(m.releases))
+	for i, r := range m.releases {
+		title := qualified(r.Namespace, r.Name)
+		desc := fmt.Sprintf("%s-%s · rev %d · %s", r.Chart, r.ChartVersion, r.Revision, r.Status)
+		items = append(items, selItem{title: title, desc: desc, id: itoa(i)})
+	}
+	a.sel.setItems(items)
+	return a, nil
+}
+
+func (a App) openAccessCheck() (tea.Model, tea.Cmd) {
+	ns := a.namespace
+	name := ""
+	if a.screen == screenTable {
+		if row, ok := a.table.selected(); ok {
+			if row.Namespace != "" {
+				ns = row.Namespace
+			}
+			name = row.Name
+		}
+	}
+	identity := "current kubeconfig user"
+	if a.impersonate.Active() {
+		identity = impersonationLabel(a.impersonate)
+	}
+	a.lookupSeq++
+	a.setStatus("checking RBAC permissions…", false)
+	return a, checkAccessCmd(a.client, a.lookupSeq, a.res, ns, name, identity)
+}
+
+func (a App) handleAccessCheck(m accessCheckMsg) (tea.Model, tea.Cmd) {
+	if m.client != a.client || m.seq != a.lookupSeq {
+		return a, nil
+	}
+	if m.err != nil {
+		a.setStatus("rbac: "+trimErr(m.err), true)
+		return a, nil
+	}
+	a.clearStatus()
+	a.screen = screenDetail
+	a.detailTarget = target{}
+	a.detail.setDescribe(m.title, m.body)
+	return a, nil
+}
+
+func (a App) openApplyFile() (tea.Model, tea.Cmd) {
+	if a.denyReadOnly("apply") {
+		return a, nil
+	}
+	a.sel.open(selApplyFile, "Apply YAML manifest", "path to .yaml file", nil, true)
+	a.overlay = overlaySelector
+	return a, nil
+}
+
+func (a App) confirmApplyFile(rawPath string) (tea.Model, tea.Cmd) {
+	if a.denyReadOnly("apply") {
+		return a, nil
+	}
+	p := strings.TrimSpace(rawPath)
+	if p == "" {
+		a.setStatus("apply: enter a file path", true)
+		return a, nil
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			p = home + strings.TrimPrefix(p, "~")
+		}
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		a.setStatus("apply: "+trimErr(err), true)
+		return a, nil
+	}
+	docs, err := k8s.ParseManifestDocs(data)
+	if err != nil {
+		a.setStatus("apply: "+trimErr(err), true)
+		return a, nil
+	}
+	msg := fmt.Sprintf("Apply %d object(s) from %s?", len(docs), p)
+	return a.confirmAction("Apply manifest", msg, false,
+		applyManifestCmd(a.client, a.namespace, data))
+}
+
 func (a App) openToggleSuspend() (tea.Model, tea.Cmd) {
 	if a.denyReadOnly("suspend") {
 		return a, nil
@@ -3106,6 +3216,8 @@ func (a App) openPalette() (tea.Model, tea.Cmd) {
 	items = append(items,
 		editModeItem,
 		selItem{title: "Port-forwards", desc: portForwardDesc, id: "cmd:portforwards"},
+		selItem{title: "Helm releases", desc: "v3 secrets", id: "cmd:helm"},
+		selItem{title: "Check RBAC permissions", desc: "who can", id: "cmd:rbac"},
 		selItem{title: "Open Kubernetes docs", desc: "O", id: "cmd:docs"},
 		selItem{title: "Jump to resource", desc: ":", id: "cmd:jump"},
 		selItem{title: "Filter list", desc: "/", id: "cmd:filter"},
@@ -3122,6 +3234,9 @@ func (a App) openPalette() (tea.Model, tea.Cmd) {
 		selItem{title: "Help", desc: "?", id: "cmd:help"},
 		selItem{title: "Quit", desc: "q", id: "cmd:quit"},
 	)
+	if !a.readOnly {
+		items = append(items, selItem{title: "Apply YAML file", desc: "edit mode", id: "cmd:apply"})
+	}
 	for _, ri := range a.client.Registry().All() {
 		if a.dev && devHiddenResource(ri) {
 			continue
@@ -3387,6 +3502,18 @@ func (a App) applySelection(res selResult) (tea.Model, tea.Cmd) {
 		t := a.execTarget
 		a.setStatus("copying "+fields[0]+" to "+t.name+":"+fields[1]+"…", false)
 		return a, copyToPodCmd(a.client, t.ns, t.name, fields[0], fields[1])
+	case selHelm:
+		idx, err := strconv.Atoi(res.id)
+		if err != nil || idx < 0 || idx >= len(a.helmReleases) {
+			return a, nil
+		}
+		rel := a.helmReleases[idx]
+		a.screen = screenDetail
+		a.detailTarget = target{}
+		a.detail.setDescribe("helm "+qualified(rel.Namespace, rel.Name), k8s.FormatHelmRelease(rel))
+		return a, nil
+	case selApplyFile:
+		return a.confirmApplyFile(res.value)
 	}
 	return a, nil
 }
@@ -3481,6 +3608,12 @@ func (a App) applyPalette(id string) (tea.Model, tea.Cmd) {
 		return a.openCommand()
 	case "cmd:portforwards":
 		return a.openPortForwards()
+	case "cmd:helm":
+		return a.openHelmReleases()
+	case "cmd:rbac":
+		return a.openAccessCheck()
+	case "cmd:apply":
+		return a.openApplyFile()
 	case "cmd:docs":
 		return a.openDocs()
 	case "cmd:refresh":

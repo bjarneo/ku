@@ -28,10 +28,12 @@ for known built-in resources.
 
 ## Live tables
 
-The table auto-refreshes every couple of seconds. `/` filters rows (the active
-filter shows in the header and clears with `esc`). `w` toggles the wide columns
-that `kubectl get -o wide` would show. Listing across all namespaces (`a`) adds a
-NAMESPACE column.
+The table streams Kubernetes watch events for immediate updates and falls back to
+polling when watch is unavailable. `/` filters rows client-side, and `F` applies
+a server-side `-l` label selector to any resource. `Space` marks multiple rows
+so `x` deletes only the chosen subset. `Backspace` returns to the previous view
+in navigation history, and `u` jumps up to an object's controlling owner. `w`
+toggles wide columns and `a` toggles all namespaces.
 
 Cells are colored by meaning so lists are not flat: status/phase is green when
 healthy, yellow when transient (Pending, ContainerCreating), and red when broken
@@ -62,15 +64,19 @@ events targeting the object appear in an Events section (newest first, with
 recurrence counts) so failures like scheduling or image pull errors are visible
 without switching to the events list.
 
-`d` or `y` opens the object's YAML in a scrollable view (managed fields
-stripped), with theme-aware syntax highlighting. `g` / `G` jump to top and
-bottom. Secret `data` is base64-decoded in read-only views for readability;
-editing a Secret still fetches raw base64 so saves stay valid.
+`d` opens a structured describe view with metadata, containers, volumes,
+tolerations, conditions, live pod usage, and recent events. `y` opens the
+object's YAML in a scrollable view (managed fields stripped), with theme-aware
+syntax highlighting. Press `d` or `y` inside the detail view to switch between
+describe and YAML, and press `S` to save the current view to a local file. `g` /
+`G` jump to top and bottom. Secret `data` is base64-decoded in read-only views
+for readability; editing a Secret still fetches raw base64 so saves stay valid.
 
-The config summary and the YAML view share the same keyboard-driven viewer as
-logs, so both support the same copy, selection, wrap toggle (`w`), and regex
-filter (`/`). Press `v` to select lines and copy them clean (no styling), and
-`c` copies everything.
+The config summary, describe view, and YAML view share the same keyboard-driven
+viewer as logs, so all four support copy, selection, wrap toggle (`w`), regex
+filter (`/`), in-context search (`Ctrl+f` with `n` / `N`), and file export (`S`).
+Press `v` to select lines and copy them clean (no styling), and `c` copies
+everything.
 
 ## Live resource usage
 
@@ -166,14 +172,23 @@ notice or inside the embedded terminal. Typical uses: open the row in a web
 dashboard, jump to the CI job behind a runner pod, or run a describe pipeline.
 See [Configuration](configuration.md#plugins) for the fields and examples.
 
-## Scale, restart, trigger, delete
+## Scale, restart, trigger, delete, and lifecycle ops
 
 `s` on a workload (deployment, statefulset, replicaset) prompts for a replica
 count. `R` triggers a rolling restart of a deployment, statefulset, or daemonset
 (the same restartedAt-annotation mechanism kubectl uses), after a confirm. `t`
 on a CronJob creates a one-off Job from its job template, after a confirm. `x`
-deletes the selected object after a confirm. `X` deletes every row currently
-displayed in the table, respecting any active filter or scope, after a confirm.
+deletes the selected object (or all rows marked with `Space`) after a confirm.
+`X` deletes every row currently displayed in the table, respecting any active
+filter or scope, after a confirm.
+
+The command palette (`Ctrl+K`) also exposes edit-mode lifecycle actions: force
+delete (`grace=0`), pod eviction (honoring PodDisruptionBudgets), CronJob
+suspend/resume, Deployment rollout pause/resume, Deployment revision history and
+rollback, ephemeral debug containers for distroless pods, tar-based file copy
+to/from pods, and applying local YAML manifests. In read-only and edit modes,
+the palette also offers Helm v3 release inspection and RBAC permission checks
+(`SelfSubjectAccessReview`).
 
 The bottom bar is context-aware: it shows logs and shell for pods, port-forward
 for Services, scale and restart for workloads, and trigger for CronJobs, so the

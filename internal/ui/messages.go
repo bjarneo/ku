@@ -120,6 +120,21 @@ type revisionsMsg struct {
 	err       error
 }
 
+type helmReleasesMsg struct {
+	client   *k8s.Client
+	seq      int
+	releases []k8s.HelmRelease
+	err      error
+}
+
+type accessCheckMsg struct {
+	client *k8s.Client
+	seq    int
+	title  string
+	body   string
+	err    error
+}
+
 type actionDoneMsg struct {
 	text   string
 	err    error
@@ -662,6 +677,48 @@ func rollbackDeploymentCmd(cl *k8s.Client, ns, name string, revision int64) tea.
 			return actionDoneMsg{err: err}
 		}
 		return actionDoneMsg{text: fmt.Sprintf("rolled back %s to rev %d", name, revision), reload: true}
+	}
+}
+
+func helmReleasesCmd(cl *k8s.Client, seq int, ns string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := opCtx()
+		defer cancel()
+		rels, err := cl.ListHelmReleases(ctx, ns)
+		return helmReleasesMsg{client: cl, seq: seq, releases: rels, err: err}
+	}
+}
+
+func checkAccessCmd(cl *k8s.Client, seq int, res k8s.ResourceInfo, ns, name, identity string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := opCtx()
+		defer cancel()
+		results, err := cl.CheckAccess(ctx, res, ns, name)
+		if err != nil {
+			return accessCheckMsg{client: cl, seq: seq, err: err}
+		}
+		title := "RBAC " + res.Key()
+		if name != "" {
+			title = "RBAC " + qualified(ns, name)
+		}
+		return accessCheckMsg{
+			client: cl,
+			seq:    seq,
+			title:  title,
+			body:   k8s.FormatAccessCheck(res, ns, name, identity, results),
+		}
+	}
+}
+
+func applyManifestCmd(cl *k8s.Client, defaultNS string, yamlBytes []byte) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := opCtx()
+		defer cancel()
+		applied, err := cl.ApplyManifest(ctx, defaultNS, yamlBytes)
+		if err != nil {
+			return actionDoneMsg{err: err}
+		}
+		return actionDoneMsg{text: fmt.Sprintf("applied %d objects (%s)", len(applied), strings.Join(applied, ", ")), reload: true}
 	}
 }
 

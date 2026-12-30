@@ -116,6 +116,7 @@ func TestReadOnlyBlocksMutations(t *testing.T) {
 		{"debug pod", func(a App) (tea.Model, tea.Cmd) { return a.openDebugPod() }},
 		{"copy from pod", func(a App) (tea.Model, tea.Cmd) { return a.openCopyFromPod() }},
 		{"copy to pod", func(a App) (tea.Model, tea.Cmd) { return a.openCopyToPod() }},
+		{"apply manifest", func(a App) (tea.Model, tea.Cmd) { return a.openApplyFile() }},
 		{"edit", func(a App) (tea.Model, tea.Cmd) { return a.editTarget(target{name: "x"}) }},
 		{"scale", func(a App) (tea.Model, tea.Cmd) { return a.openScale() }},
 		{"restart", func(a App) (tea.Model, tea.Cmd) { return a.openRestart() }},

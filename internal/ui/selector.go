@@ -29,6 +29,8 @@ const (
 	selDebugImage
 	selCopyFrom
 	selCopyTo
+	selHelm
+	selApplyFile
 )
 
 const selMaxVisible = 12
