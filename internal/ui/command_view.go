@@ -158,7 +158,11 @@ func (a App) kubectlLogsCommand() string {
 			args = append(args, "-c", a.logs.cont)
 		}
 	}
-	args = append(args, "--tail", strconv.FormatInt(logTailLines, 10))
+	if a.logs.sinceSeconds > 0 {
+		args = append(args, "--since", strconv.FormatInt(a.logs.sinceSeconds, 10)+"s")
+	} else {
+		args = append(args, "--tail", strconv.FormatInt(a.logs.effectiveTail(), 10))
+	}
 	if a.logs.timestamps {
 		args = append(args, "--timestamps")
 	}

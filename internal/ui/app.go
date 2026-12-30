@@ -750,7 +750,7 @@ func (a App) routeAux(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.table, cmd = a.table.Update(msg)
 		return a, cmd
 	}
-	if p := a.activePager(); p != nil && p.filtering {
+	if p := a.activePager(); p != nil && (p.filtering || p.searching) {
 		cmd := p.update(msg)
 		return a, cmd
 	}
@@ -763,7 +763,7 @@ func (a App) filterInput() bool {
 	if a.screen == screenTable && a.table.filtering {
 		return true
 	}
-	if p := a.activePager(); p != nil && (p.filtering || p.selecting) {
+	if p := a.activePager(); p != nil && (p.filtering || p.searching || p.selecting) {
 		return true
 	}
 	return false
@@ -1119,9 +1119,50 @@ func (a *App) handlePagerKeys(p *pager, msg tea.KeyMsg) (tea.Cmd, bool) {
 		}
 		return nil, true
 	}
+	// In-context search captures all typing until confirmed or canceled.
+	if p.searching {
+		switch s := msg.String(); {
+		case key.Matches(msg, a.keys.Back):
+			p.stopSearch(true)
+		case s == "enter":
+			p.stopSearch(false)
+		default:
+			return p.update(msg), true
+		}
+		return nil, true
+	}
 	switch {
+	case key.Matches(msg, a.keys.Back) && p.searchActive():
+		p.stopSearch(true) // esc clears an active search highlight first
+		return nil, true
 	case key.Matches(msg, a.keys.Back) && p.filterActive():
 		p.stopFilter(true) // esc clears an applied filter before leaving the screen
+		return nil, true
+	case msg.String() == "ctrl+f":
+		p.startSearch()
+		return nil, true
+	case msg.String() == "n" && p.searchActive():
+		p.nextSearchHit(1)
+		return nil, true
+	case msg.String() == "N" && p.searchActive():
+		p.nextSearchHit(-1)
+		return nil, true
+	case msg.String() == "S":
+		ext := "txt"
+		switch a.screen {
+		case screenLogs:
+			ext = "log"
+		case screenDetail:
+			if !a.detail.describe {
+				ext = "yaml"
+			}
+		}
+		path, err := exportPagerContent("", p.title, ext, p.copyAll())
+		if err != nil {
+			a.setStatus("export: "+trimErr(err), true)
+		} else {
+			a.setStatus("saved "+path, false)
+		}
 		return nil, true
 	case key.Matches(msg, a.keys.Filter):
 		p.startFilter()
@@ -1217,22 +1258,43 @@ func (a App) updateLogs(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		a.screen = screenTable
 		return a, nil
 	case key.Matches(msg, a.keys.Clear):
-		a.logs.clear()
+		a.logs.clearLogs()
 		a.setStatus("cleared logs", false)
 		return a, nil
+	case msg.String() == "J":
+		a.logs.toggleJSON()
+		if a.logs.jsonPretty {
+			a.setStatus("json log formatting on", false)
+		} else {
+			a.setStatus("json log formatting off", false)
+		}
+		return a, nil
+	case msg.String() == "t":
+		return a.openLogWindowPicker()
 	case key.Matches(msg, a.keys.Previous) && a.logs.previousAvailable && a.logs.deploy == "":
 		mode := k8s.LogPrevious
 		if a.logs.isPrevious() {
 			mode = k8s.LogCurrent
 		}
-		return a.startPodLogs(a.logs.ns, a.logs.pod, a.logs.cont, true, mode, a.logs.timestamps)
+		return a.startPodLogsOpts(a.logs.ns, a.logs.pod, a.logs.cont, true, k8s.LogOptions{
+			TailLines:    a.logs.tailLines,
+			SinceSeconds: a.logs.sinceSeconds,
+			Mode:         mode,
+			Timestamps:   a.logs.timestamps,
+		})
 	case key.Matches(msg, a.keys.Timestamps):
 		ts := !a.logs.timestamps
+		opts := k8s.LogOptions{
+			TailLines:    a.logs.tailLines,
+			SinceSeconds: a.logs.sinceSeconds,
+			Mode:         a.logs.mode,
+			Timestamps:   ts,
+		}
 		if a.logs.deploy != "" {
-			return a.startDeploymentLogs(a.logs.workloadKind, a.logs.ns, a.logs.deploy, a.logs.targets, ts)
+			return a.startDeploymentLogsOpts(a.logs.workloadKind, a.logs.ns, a.logs.deploy, a.logs.targets, opts)
 		}
 		if a.logs.pod != "" {
-			return a.startPodLogs(a.logs.ns, a.logs.pod, a.logs.cont, a.logs.previousAvailable, a.logs.mode, ts)
+			return a.startPodLogsOpts(a.logs.ns, a.logs.pod, a.logs.cont, a.logs.previousAvailable, opts)
 		}
 		return a, nil
 	case key.Matches(msg, a.keys.Follow) && !a.logs.isPrevious():
@@ -1879,7 +1941,7 @@ func (a *App) applyLogEvent(ev logEvent) {
 	case ev.done:
 		a.logs.streams--
 	default:
-		a.logs.storeLine(ev.line)
+		a.logs.storeLogLine(ev.line)
 	}
 }
 
@@ -1888,18 +1950,30 @@ func (a App) startLogs(ns, pod, container string, previousAvailable bool) (tea.M
 }
 
 func (a App) startPodLogs(ns, pod, container string, previousAvailable bool, mode k8s.LogMode, timestamps bool) (tea.Model, tea.Cmd) {
+	return a.startPodLogsOpts(ns, pod, container, previousAvailable, k8s.LogOptions{
+		TailLines:  logTailLines,
+		Mode:       mode,
+		Timestamps: timestamps,
+	})
+}
+
+func (a App) startPodLogsOpts(ns, pod, container string, previousAvailable bool, opts k8s.LogOptions) (tea.Model, tea.Cmd) {
 	a.logs.stop()
 	a.clearStatus()
 	a.logSession++
 	sess := a.logSession
+	jsonPretty := a.logs.jsonPretty
 
 	a.logs = newLogView(a.theme)
 	a.logs.session = sess
 	a.logs.streams = 1
 	a.logs.ns, a.logs.pod, a.logs.cont = ns, pod, container
 	a.logs.previousAvailable = previousAvailable
-	a.logs.mode = mode
-	a.logs.timestamps = timestamps
+	a.logs.mode = opts.Mode
+	a.logs.timestamps = opts.Timestamps
+	a.logs.tailLines = opts.TailLines
+	a.logs.sinceSeconds = opts.SinceSeconds
+	a.logs.jsonPretty = jsonPretty
 	a.logs.title = pod + " › " + container
 	if a.logs.isPrevious() {
 		a.logs.title += " (previous)"
@@ -1913,14 +1987,23 @@ func (a App) startPodLogs(ns, pod, container string, previousAvailable bool, mod
 	a.logs.done = ctx.Done()
 
 	a.screen = screenLogs
-	go streamLogs(ctx, a.client, ns, pod, container, "", mode, timestamps, sess, ch)
+	go streamLogs(ctx, a.client, ns, pod, container, "", opts, sess, ch)
 	return a, waitForLog(ch, a.logs.done, sess)
 }
 
 func (a App) startDeploymentLogs(kind, ns, deployment string, targets []k8s.LogTarget, timestamps bool) (tea.Model, tea.Cmd) {
+	return a.startDeploymentLogsOpts(kind, ns, deployment, targets, k8s.LogOptions{
+		TailLines:  logTailLines,
+		Mode:       k8s.LogCurrent,
+		Timestamps: timestamps,
+	})
+}
+
+func (a App) startDeploymentLogsOpts(kind, ns, deployment string, targets []k8s.LogTarget, opts k8s.LogOptions) (tea.Model, tea.Cmd) {
 	a.logs.stop()
 	a.logSession++
 	sess := a.logSession
+	jsonPretty := a.logs.jsonPretty
 	if kind == "" {
 		kind = "deployment"
 	}
@@ -1931,7 +2014,10 @@ func (a App) startDeploymentLogs(kind, ns, deployment string, targets []k8s.LogT
 	a.logs.ns, a.logs.deploy = ns, deployment
 	a.logs.workloadKind = kind
 	a.logs.targets = append([]k8s.LogTarget(nil), targets...)
-	a.logs.timestamps = timestamps
+	a.logs.timestamps = opts.Timestamps
+	a.logs.tailLines = opts.TailLines
+	a.logs.sinceSeconds = opts.SinceSeconds
+	a.logs.jsonPretty = jsonPretty
 	a.logs.title = kind + "/" + deployment + " › all logs"
 	a.logs.setSize(paneContentWidth(a.width), paneContentHeight(a.bodyH()))
 
@@ -1947,9 +2033,24 @@ func (a App) startDeploymentLogs(kind, ns, deployment string, targets []k8s.LogT
 	}
 	for _, t := range targets {
 		prefix := t.Pod + "/" + t.Container
-		go streamLogs(ctx, a.client, t.Namespace, t.Pod, t.Container, prefix, k8s.LogCurrent, timestamps, sess, ch)
+		go streamLogs(ctx, a.client, t.Namespace, t.Pod, t.Container, prefix, opts, sess, ch)
 	}
 	return a, waitForLog(ch, a.logs.done, sess)
+}
+
+func (a App) openLogWindowPicker() (tea.Model, tea.Cmd) {
+	items := []selItem{
+		{title: "Tail 200 lines", desc: "--tail 200", id: "tail:200"},
+		{title: "Tail 1000 lines", desc: "default", id: "tail:1000"},
+		{title: "Tail 5000 lines", desc: "--tail 5000", id: "tail:5000"},
+		{title: "Since 5 minutes", desc: "--since 5m", id: "since:300"},
+		{title: "Since 15 minutes", desc: "--since 15m", id: "since:900"},
+		{title: "Since 1 hour", desc: "--since 1h", id: "since:3600"},
+		{title: "Since 24 hours", desc: "--since 24h", id: "since:86400"},
+	}
+	a.sel.open(selLogWindow, "Log range", "tail lines or duration", items, false)
+	a.overlay = overlaySelector
+	return a, nil
 }
 
 // startExec opens the embedded-terminal overlay running command (nil = default
@@ -2918,6 +3019,26 @@ func (a App) applySelection(res selResult) (tea.Model, tea.Cmd) {
 		return a.confirmAction("Rollback Deployment",
 			fmt.Sprintf("Roll back %s to revision %d?", qualified(t.ns, t.name), rev), false,
 			rollbackDeploymentCmd(a.client, t.ns, t.name, rev))
+	case selLogWindow:
+		opts := k8s.LogOptions{Mode: a.logs.mode, Timestamps: a.logs.timestamps, TailLines: logTailLines}
+		if v, ok := strings.CutPrefix(res.id, "tail:"); ok {
+			if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+				opts.TailLines = n
+				opts.SinceSeconds = 0
+			}
+		} else if v, ok := strings.CutPrefix(res.id, "since:"); ok {
+			if s, err := strconv.ParseInt(v, 10, 64); err == nil && s > 0 {
+				opts.SinceSeconds = s
+				opts.TailLines = -1
+			}
+		}
+		if a.logs.deploy != "" {
+			return a.startDeploymentLogsOpts(a.logs.workloadKind, a.logs.ns, a.logs.deploy, a.logs.targets, opts)
+		}
+		if a.logs.pod != "" {
+			return a.startPodLogsOpts(a.logs.ns, a.logs.pod, a.logs.cont, a.logs.previousAvailable, opts)
+		}
+		return a, nil
 	}
 	return a, nil
 }
@@ -3428,7 +3549,7 @@ func (a App) hints() []hint {
 		if !a.logs.isPrevious() {
 			h = append(h, hint{"f", "follow"})
 		}
-		return append(h, hint{"T", "timestamps"}, hint{"/", "filter"}, hint{"w", "wrap"}, hint{"v", "select"}, hint{"c", "copy"}, hint{"^l", "clear"}, editModeHint, hint{"O", "docs"}, hint{"esc", "back"})
+		return append(h, hint{"T", "timestamps"}, hint{"J", "json"}, hint{"t", "range"}, hint{"/", "filter"}, hint{"^f", "search"}, hint{"w", "wrap"}, hint{"v", "select"}, hint{"c", "copy"}, hint{"S", "save"}, hint{"^l", "clear"}, editModeHint, hint{"O", "docs"}, hint{"esc", "back"})
 	case screenCockpit:
 		if a.focus == focusSidebar {
 			return []hint{{"↑↓", "pick"}, {"enter", "open"}, {"tab", "table"}, {":", "jump"}, editModeHint, {"C", "cmd"}, {"?", "help"}}

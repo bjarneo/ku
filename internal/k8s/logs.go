@@ -143,6 +143,14 @@ func hasPreviousInstance(status corev1.ContainerStatus) bool {
 	return terminated != nil && terminated.ContainerID != ""
 }
 
+// LogOptions configures a pod container log request.
+type LogOptions struct {
+	TailLines    int64 // >= 0 limits lines; < 0 omits tailLines (e.g. when SinceSeconds is set)
+	SinceSeconds int64 // > 0 limits logs to the last N seconds
+	Mode         LogMode
+	Timestamps   bool
+}
+
 // LogStream opens logs for the selected container instance. Current logs follow
 // until the caller closes the reader or cancels ctx; previous logs are finite.
 func (c *Client) LogStream(ctx context.Context, namespace, pod, container string, tail int64, mode LogMode) (io.ReadCloser, error) {
@@ -152,20 +160,38 @@ func (c *Client) LogStream(ctx context.Context, namespace, pod, container string
 // LogStreamWithTimestamps opens logs like LogStream, optionally prefixing each
 // line with its RFC3339 timestamp from the kubelet.
 func (c *Client) LogStreamWithTimestamps(ctx context.Context, namespace, pod, container string, tail int64, mode LogMode, timestamps bool) (io.ReadCloser, error) {
-	opts := podLogOptions(container, tail, mode, timestamps)
+	return c.LogStreamWithOptions(ctx, namespace, pod, container, LogOptions{
+		TailLines:  tail,
+		Mode:       mode,
+		Timestamps: timestamps,
+	})
+}
+
+// LogStreamWithOptions opens logs using full tail, since, mode, and timestamp
+// options.
+func (c *Client) LogStreamWithOptions(ctx context.Context, namespace, pod, container string, lo LogOptions) (io.ReadCloser, error) {
+	opts := podLogOptionsFrom(container, lo)
 	return c.clientset.CoreV1().Pods(namespace).GetLogs(pod, opts).Stream(ctx)
 }
 
 func podLogOptions(container string, tail int64, mode LogMode, timestamps bool) *corev1.PodLogOptions {
-	previous := mode == LogPrevious
+	return podLogOptionsFrom(container, LogOptions{TailLines: tail, Mode: mode, Timestamps: timestamps})
+}
+
+func podLogOptionsFrom(container string, lo LogOptions) *corev1.PodLogOptions {
+	previous := lo.Mode == LogPrevious
 	opts := &corev1.PodLogOptions{
 		Container:  container,
 		Follow:     !previous,
 		Previous:   previous,
-		Timestamps: timestamps,
+		Timestamps: lo.Timestamps,
 	}
-	if tail >= 0 {
-		opts.TailLines = &tail
+	if lo.SinceSeconds > 0 {
+		s := lo.SinceSeconds
+		opts.SinceSeconds = &s
+	} else if lo.TailLines >= 0 {
+		t := lo.TailLines
+		opts.TailLines = &t
 	}
 	return opts
 }

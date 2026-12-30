@@ -52,6 +52,14 @@ type pager struct {
 	re        *regexp.Regexp
 	matched   int // lines currently shown
 
+	// In-context search: highlights matching lines without hiding surrounding
+	// lines, and jumps between hits with n / N.
+	searching  bool
+	search     textinput.Model
+	searchRe   *regexp.Regexp
+	searchHits []int
+	searchIdx  int
+
 	// Visual line selection: v enters selection mode with a movable cursor; m drops
 	// the anchor (marking) and further movement extends the range to copy. While
 	// selecting, the view is frozen on a snapshot (selLines). The wrap mode is left
@@ -67,7 +75,9 @@ type pager struct {
 func newPager(th Theme) pager {
 	vp := newPagerViewport()
 	vp.SoftWrap = true // wrap long lines so the full line is visible, not truncated
-	return pager{th: th, vp: vp, follow: true, filter: newFilterInput("filter (regex)")}
+	si := newFilterInput("search (regex)")
+	si.Prompt = "? "
+	return pager{th: th, vp: vp, follow: true, filter: newFilterInput("filter (regex)"), search: si}
 }
 
 func (p *pager) setSize(w, h int) {
@@ -78,17 +88,22 @@ func (p *pager) setSize(w, h int) {
 	p.vp.SetWidth(w)
 	if fw := w - 8; fw > 4 {
 		p.filter.SetWidth(fw) // bound the filter input so it can't overflow
+		p.search.SetWidth(fw)
 	}
 	p.relayout()
 }
 
 // chromeLines counts the non-viewport rows the pane draws: the title, plus the
-// filter row when filtering or a filter is applied.
+// filter or search row when active.
 func (p *pager) chromeLines() int {
+	n := 1
 	if p.filtering || p.filterActive() {
-		return 2
+		n++
 	}
-	return 1
+	if p.searching || p.searchActive() {
+		n++
+	}
+	return n
 }
 
 // relayout sizes the viewport to the height left after the chrome, keeping the
@@ -397,7 +412,105 @@ func (p *pager) clearFilter() {
 	p.filter.Blur()
 	p.filter.SetValue("")
 	p.re = nil
+	p.searching = false
+	p.search.Blur()
+	p.search.SetValue("")
+	p.searchRe = nil
+	p.searchHits = nil
+	p.searchIdx = 0
 	p.relayout()
+}
+
+func (p *pager) searchActive() bool { return p.search.Value() != "" }
+
+func (p *pager) startSearch() {
+	p.searching = true
+	p.search.Focus()
+	p.relayout()
+}
+
+func (p *pager) stopSearch(clear bool) {
+	p.searching = false
+	p.search.Blur()
+	if clear {
+		p.search.SetValue("")
+		p.searchRe = nil
+		p.searchHits = nil
+		p.searchIdx = 0
+		p.dirty = true
+		p.syncViewport()
+	}
+	p.relayout()
+}
+
+func (p *pager) applySearch() {
+	p.searchRe = nil
+	p.searchHits = nil
+	p.searchIdx = 0
+	if val := p.search.Value(); val != "" {
+		if re, err := regexp.Compile("(?i)" + val); err == nil {
+			p.searchRe = re
+			for i, ln := range p.filtered {
+				if re.MatchString(stripANSI(ln)) {
+					p.searchHits = append(p.searchHits, i)
+				}
+			}
+		}
+	}
+	p.renderSearchHighlights()
+	if len(p.searchHits) > 0 {
+		p.jumpToSearchHit()
+	}
+}
+
+func (p *pager) nextSearchHit(delta int) {
+	if len(p.searchHits) == 0 {
+		return
+	}
+	p.searchIdx = (p.searchIdx + delta) % len(p.searchHits)
+	if p.searchIdx < 0 {
+		p.searchIdx += len(p.searchHits)
+	}
+	p.renderSearchHighlights()
+	p.jumpToSearchHit()
+}
+
+func (p *pager) jumpToSearchHit() {
+	if p.searchIdx < 0 || p.searchIdx >= len(p.searchHits) {
+		return
+	}
+	p.follow = false
+	line := p.searchHits[p.searchIdx]
+	row := p.wrappedRowOf(line)
+	p.vp.SetYOffset(row)
+}
+
+func (p *pager) renderSearchHighlights() {
+	if p.selecting {
+		return
+	}
+	if p.searchRe == nil || len(p.searchHits) == 0 {
+		p.dirty = true
+		p.syncViewport()
+		return
+	}
+	hitSet := make(map[int]bool, len(p.searchHits))
+	for _, idx := range p.searchHits {
+		hitSet[idx] = true
+	}
+	curLine := p.searchHits[p.searchIdx]
+	rows := make([]string, len(p.filtered))
+	for i, ln := range p.filtered {
+		switch {
+		case i == curLine:
+			rows[i] = p.th.SelItemSel.Render(ln)
+		case hitSet[i]:
+			rows[i] = p.th.Warn.Render(stripANSI(ln))
+		default:
+			rows[i] = ln
+		}
+	}
+	p.vp.SetStyledLines(rows)
 }
 
 func (p *pager) startFilter() {
@@ -460,20 +573,46 @@ func (p *pager) update(msg tea.Msg) tea.Cmd {
 		}
 		return cmd
 	}
+	if p.searching {
+		prev := p.search.Value()
+		var cmd tea.Cmd
+		p.search, cmd = p.search.Update(msg)
+		if p.search.Value() != prev {
+			p.applySearch()
+		}
+		return cmd
+	}
 	var cmd tea.Cmd
 	p.vp, cmd = p.vp.Update(msg)
 	return cmd
 }
 
-// view renders the title (with right, a caller-supplied status), the filter row
-// when active, and the viewport.
+// view renders the title (with right, a caller-supplied status), any active
+// filter or search row, and the viewport.
 func (p pager) view(right string) string {
 	title := p.th.ModalTitle.Render(p.title)
-	header := spread(title, right, p.vp.Width())
+	parts := []string{spread(title, right, p.vp.Width())}
 	if p.filtering || p.filterActive() {
-		return header + "\n" + p.filterLine() + "\n" + p.vp.View()
+		parts = append(parts, p.filterLine())
 	}
-	return header + "\n" + p.vp.View()
+	if p.searching || p.searchActive() {
+		parts = append(parts, p.searchLine())
+	}
+	parts = append(parts, p.vp.View())
+	return strings.Join(parts, "\n")
+}
+
+func (p pager) searchLine() string {
+	var meta string
+	switch {
+	case p.searchRe != nil && len(p.searchHits) > 0:
+		meta = p.th.Dim.Render(fmt.Sprintf("%d/%d (n/N)", p.searchIdx+1, len(p.searchHits)))
+	case p.searchRe != nil:
+		meta = p.th.Dim.Render("0 matches")
+	case p.searchActive():
+		meta = p.th.Warn.Render("invalid regex")
+	}
+	return spread(p.search.View(), meta, p.vp.Width())
 }
 
 // selStatus is the right-hand header label while selecting, shared by every
