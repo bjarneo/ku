@@ -105,6 +105,14 @@ type servicePortsMsg struct {
 	err      error
 }
 
+type revisionsMsg struct {
+	client    *k8s.Client
+	seq       int
+	ns, name  string
+	revisions []k8s.RolloutRevision
+	err       error
+}
+
 type actionDoneMsg struct {
 	text   string
 	err    error
@@ -521,6 +529,80 @@ func triggerJobCmd(cl *k8s.Client, ns, name string) tea.Cmd {
 			return actionDoneMsg{err: err}
 		}
 		return actionDoneMsg{text: "triggered job " + job}
+	}
+}
+
+func forceDeleteCmd(cl *k8s.Client, res k8s.ResourceInfo, ns, name string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := opCtx()
+		defer cancel()
+		if err := cl.ForceDelete(ctx, res, ns, name); err != nil {
+			return actionDoneMsg{err: err}
+		}
+		return actionDoneMsg{text: "force deleted " + name, reload: true}
+	}
+}
+
+func evictPodCmd(cl *k8s.Client, ns, name string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := opCtx()
+		defer cancel()
+		if err := cl.EvictPod(ctx, ns, name); err != nil {
+			return actionDoneMsg{err: err}
+		}
+		return actionDoneMsg{text: "evicted " + name, reload: true}
+	}
+}
+
+func toggleCronJobSuspendCmd(cl *k8s.Client, ns, name string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := opCtx()
+		defer cancel()
+		suspended, err := cl.ToggleCronJobSuspend(ctx, ns, name)
+		if err != nil {
+			return actionDoneMsg{err: err}
+		}
+		verb := "resumed"
+		if suspended {
+			verb = "suspended"
+		}
+		return actionDoneMsg{text: verb + " " + name, reload: true}
+	}
+}
+
+func toggleDeploymentPauseCmd(cl *k8s.Client, ns, name string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := opCtx()
+		defer cancel()
+		paused, err := cl.ToggleDeploymentPause(ctx, ns, name)
+		if err != nil {
+			return actionDoneMsg{err: err}
+		}
+		verb := "resumed rollout for"
+		if paused {
+			verb = "paused rollout for"
+		}
+		return actionDoneMsg{text: verb + " " + name, reload: true}
+	}
+}
+
+func revisionsCmd(cl *k8s.Client, seq int, ns, name string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := opCtx()
+		defer cancel()
+		revs, err := cl.DeploymentRevisions(ctx, ns, name)
+		return revisionsMsg{client: cl, seq: seq, ns: ns, name: name, revisions: revs, err: err}
+	}
+}
+
+func rollbackDeploymentCmd(cl *k8s.Client, ns, name string, revision int64) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := opCtx()
+		defer cancel()
+		if err := cl.RollbackDeployment(ctx, ns, name, revision); err != nil {
+			return actionDoneMsg{err: err}
+		}
+		return actionDoneMsg{text: fmt.Sprintf("rolled back %s to rev %d", name, revision), reload: true}
 	}
 }
 

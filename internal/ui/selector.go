@@ -23,6 +23,7 @@ const (
 	selTheme
 	selServicePort
 	selPortForward
+	selRevision
 )
 
 const selMaxVisible = 12

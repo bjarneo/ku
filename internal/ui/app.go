@@ -122,6 +122,7 @@ type App struct {
 
 	// pending action context
 	scaleTarget       target
+	rollbackTarget    target
 	configTarget      target
 	detailTarget      target
 	logTarget         target
@@ -532,6 +533,9 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case servicePortsMsg:
 		return a.handleServicePorts(m)
+
+	case revisionsMsg:
+		return a.handleRevisions(m)
 
 	case portForwardReadyMsg:
 		return a.handlePortForwardReady(m)
@@ -2291,6 +2295,118 @@ func (a App) openTriggerJob() (tea.Model, tea.Cmd) {
 	return a.openTriggerJobTarget(target{res: a.res, ns: row.Namespace, name: row.Name})
 }
 
+func (a App) openForceDelete() (tea.Model, tea.Cmd) {
+	if a.denyReadOnly("force delete") {
+		return a, nil
+	}
+	row, ok := a.table.selected()
+	if !ok {
+		return a, nil
+	}
+	loc := qualified(row.Namespace, row.Name)
+	return a.confirmAction("Force delete "+a.res.Kind, "Force delete "+loc+" (grace=0)?", true,
+		forceDeleteCmd(a.client, a.res, row.Namespace, row.Name))
+}
+
+func (a App) openEvictPod() (tea.Model, tea.Cmd) {
+	if a.denyReadOnly("evict") {
+		return a, nil
+	}
+	if !a.res.IsPod() {
+		a.setStatus("evict: pods only", true)
+		return a, nil
+	}
+	row, ok := a.table.selected()
+	if !ok {
+		return a, nil
+	}
+	loc := qualified(row.Namespace, row.Name)
+	return a.confirmAction("Evict Pod", "Evict "+loc+" (honors PDBs)?", false,
+		evictPodCmd(a.client, row.Namespace, row.Name))
+}
+
+func (a App) openToggleSuspend() (tea.Model, tea.Cmd) {
+	if a.denyReadOnly("suspend") {
+		return a, nil
+	}
+	if !a.res.IsCronJob() {
+		a.setStatus("suspend: cronjobs only", true)
+		return a, nil
+	}
+	row, ok := a.table.selected()
+	if !ok {
+		return a, nil
+	}
+	loc := qualified(row.Namespace, row.Name)
+	return a.confirmAction("Toggle CronJob suspend", "Toggle suspend on "+loc+"?", false,
+		toggleCronJobSuspendCmd(a.client, row.Namespace, row.Name))
+}
+
+func (a App) openTogglePause() (tea.Model, tea.Cmd) {
+	if a.denyReadOnly("pause rollout") {
+		return a, nil
+	}
+	if !a.res.IsDeployment() {
+		a.setStatus("pause rollout: deployments only", true)
+		return a, nil
+	}
+	row, ok := a.table.selected()
+	if !ok {
+		return a, nil
+	}
+	loc := qualified(row.Namespace, row.Name)
+	return a.confirmAction("Toggle rollout pause", "Toggle rollout pause on "+loc+"?", false,
+		toggleDeploymentPauseCmd(a.client, row.Namespace, row.Name))
+}
+
+func (a App) openRolloutHistory() (tea.Model, tea.Cmd) {
+	if a.denyReadOnly("rollback") {
+		return a, nil
+	}
+	if !a.res.IsDeployment() {
+		a.setStatus("rollback: deployments only", true)
+		return a, nil
+	}
+	row, ok := a.table.selected()
+	if !ok {
+		return a, nil
+	}
+	a.lookupSeq++
+	a.rollbackTarget = target{res: a.res, ns: row.Namespace, name: row.Name}
+	a.setStatus("loading revisions for "+row.Name+"…", false)
+	return a, revisionsCmd(a.client, a.lookupSeq, row.Namespace, row.Name)
+}
+
+func (a App) handleRevisions(m revisionsMsg) (tea.Model, tea.Cmd) {
+	if m.client != a.client || m.seq != a.lookupSeq {
+		return a, nil
+	}
+	if m.err != nil {
+		a.setStatus("rollback: "+trimErr(m.err), true)
+		return a, nil
+	}
+	if len(m.revisions) == 0 {
+		a.setStatus("rollback: no revisions found", true)
+		return a, nil
+	}
+	items := make([]selItem, 0, len(m.revisions))
+	for _, r := range m.revisions {
+		title := fmt.Sprintf("rev %d  %s", r.Revision, r.Images)
+		desc := r.Age
+		if r.ChangeCause != "" {
+			desc = r.ChangeCause + " · " + desc
+		}
+		if r.Current {
+			desc = "current · " + desc
+		}
+		items = append(items, selItem{title: title, desc: desc, id: strconv.FormatInt(r.Revision, 10)})
+	}
+	a.clearStatus()
+	a.sel.open(selRevision, "Rollback "+m.name, "pick revision to restore", items, false)
+	a.overlay = overlaySelector
+	return a, nil
+}
+
 func (a App) openServicePortForward() (tea.Model, tea.Cmd) {
 	row, ok := a.table.selected()
 	if !ok {
@@ -2521,6 +2637,7 @@ func (a App) openPalette() (tea.Model, tea.Cmd) {
 			items = append(items,
 				selItem{title: "Edit in editor", desc: "e", id: "act:edit"},
 				selItem{title: delTitle, desc: "x", id: "act:delete"},
+				selItem{title: "Force delete " + row.Name + " (grace=0)", desc: "", id: "act:forcedelete"},
 			)
 			if a.screen == screenTable && len(a.table.rows) > 0 {
 				items = append(items, selItem{
@@ -2542,6 +2659,7 @@ func (a App) openPalette() (tea.Model, tea.Cmd) {
 				items = append(items,
 					selItem{title: "Shell into pod", desc: "s", id: "act:shell"},
 					selItem{title: "Port-forward pod", desc: "p", id: "act:portforward"},
+					selItem{title: "Evict pod (honors PDB)", desc: "", id: "act:evict"},
 				)
 			}
 		}
@@ -2568,8 +2686,17 @@ func (a App) openPalette() (tea.Model, tea.Cmd) {
 		if writes && a.res.Restartable() {
 			items = append(items, selItem{title: "Rollout restart", desc: "R", id: "act:restart"})
 		}
+		if writes && a.res.IsDeployment() {
+			items = append(items,
+				selItem{title: "Pause / resume rollout", desc: "", id: "act:pause"},
+				selItem{title: "Rollout history / rollback", desc: "", id: "act:rollback"},
+			)
+		}
 		if writes && a.res.IsCronJob() {
-			items = append(items, selItem{title: "Trigger job now", desc: "t", id: "act:trigger"})
+			items = append(items,
+				selItem{title: "Trigger job now", desc: "t", id: "act:trigger"},
+				selItem{title: "Suspend / resume CronJob", desc: "", id: "act:suspend"},
+			)
 		}
 		reg := a.pluginRegistry()
 		for i, p := range a.plugins {
@@ -2779,6 +2906,18 @@ func (a App) applySelection(res selResult) (tea.Model, tea.Cmd) {
 			return a, nil
 		}
 		return a.stopPortForward(id)
+	case selRevision:
+		if a.denyReadOnly("rollback") {
+			return a, nil
+		}
+		rev, err := strconv.ParseInt(res.id, 10, 64)
+		if err != nil || rev <= 0 {
+			return a, nil
+		}
+		t := a.rollbackTarget
+		return a.confirmAction("Rollback Deployment",
+			fmt.Sprintf("Roll back %s to revision %d?", qualified(t.ns, t.name), rev), false,
+			rollbackDeploymentCmd(a.client, t.ns, t.name, rev))
 	}
 	return a, nil
 }
@@ -2809,6 +2948,16 @@ func (a App) applyPalette(id string) (tea.Model, tea.Cmd) {
 		return a.openDelete()
 	case "act:deleteall":
 		return a.openDeleteAll()
+	case "act:forcedelete":
+		return a.openForceDelete()
+	case "act:evict":
+		return a.openEvictPod()
+	case "act:suspend":
+		return a.openToggleSuspend()
+	case "act:pause":
+		return a.openTogglePause()
+	case "act:rollback":
+		return a.openRolloutHistory()
 	case "act:clearmarks":
 		a.table.clearMarks()
 		a.setStatus("selection cleared", false)

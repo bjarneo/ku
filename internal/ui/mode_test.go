@@ -108,6 +108,11 @@ func TestReadOnlyBlocksMutations(t *testing.T) {
 	}{
 		{"delete", func(a App) (tea.Model, tea.Cmd) { return a.openDelete() }},
 		{"delete all", func(a App) (tea.Model, tea.Cmd) { return a.openDeleteAll() }},
+		{"force delete", func(a App) (tea.Model, tea.Cmd) { return a.openForceDelete() }},
+		{"evict", func(a App) (tea.Model, tea.Cmd) { return a.openEvictPod() }},
+		{"suspend", func(a App) (tea.Model, tea.Cmd) { return a.openToggleSuspend() }},
+		{"pause", func(a App) (tea.Model, tea.Cmd) { return a.openTogglePause() }},
+		{"rollback", func(a App) (tea.Model, tea.Cmd) { return a.openRolloutHistory() }},
 		{"edit", func(a App) (tea.Model, tea.Cmd) { return a.editTarget(target{name: "x"}) }},
 		{"scale", func(a App) (tea.Model, tea.Cmd) { return a.openScale() }},
 		{"restart", func(a App) (tea.Model, tea.Cmd) { return a.openRestart() }},
