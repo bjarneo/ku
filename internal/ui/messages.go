@@ -413,6 +413,36 @@ func deleteCmd(cl *k8s.Client, res k8s.ResourceInfo, ns, name string) tea.Cmd {
 	}
 }
 
+// bulkDeleteCmd deletes each row in turn with its own request timeout so one
+// failure or slow deletion does not block removing the remaining rows.
+func bulkDeleteCmd(cl *k8s.Client, res k8s.ResourceInfo, rows []k8s.Row) tea.Cmd {
+	return func() tea.Msg {
+		return runBulkDelete(res, rows, cl.Delete)
+	}
+}
+
+func runBulkDelete(res k8s.ResourceInfo, rows []k8s.Row, del func(context.Context, k8s.ResourceInfo, string, string) error) actionDoneMsg {
+	var failed int
+	var lastErr error
+	for _, r := range rows {
+		ctx, cancel := opCtx()
+		err := del(ctx, res, r.Namespace, r.Name)
+		cancel()
+		if err != nil {
+			failed++
+			lastErr = err
+		}
+	}
+	ok := len(rows) - failed
+	if ok == 0 {
+		return actionDoneMsg{err: lastErr}
+	}
+	if failed > 0 {
+		return actionDoneMsg{err: fmt.Errorf("deleted %d %s, %d failed: %w", ok, res.Resource, failed, lastErr)}
+	}
+	return actionDoneMsg{text: fmt.Sprintf("deleted %d %s", ok, res.Resource), reload: true}
+}
+
 func scaleCmd(cl *k8s.Client, res k8s.ResourceInfo, ns, name string, n int) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := opCtx()

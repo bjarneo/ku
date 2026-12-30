@@ -71,7 +71,7 @@ plugins:
     scopes: [all]
     command: sh
     args: ["-c", "kubectl --context $CONTEXT describe $RESOURCE $NAME -n $NAMESPACE | less"]
-  - key: X
+  - key: Z
     desc: restart runner
     scopes: [ephemeralrunners]
     command: my-restart-runner
@@ -108,7 +108,7 @@ The command is executed directly, not through a shell. Put each argument in its
 own list item and do not quote for a shell. To use a pipeline or redirection,
 run `sh` with `-c` as the example above does.
 
-Key format: a single key (`b`, `X`, `f5`, `space`) or modifiers plus a key
+Key format: a single key (`b`, `Z`, `f5`, `space`) or modifiers plus a key
 (`ctrl+o`, `alt+x`, `ctrl+shift+x`). Write a shifted letter as the uppercase
 letter. Keys the table already uses are refused; ku reports the conflict as a
 startup notice and skips that plugin. When two plugins share a key, the first

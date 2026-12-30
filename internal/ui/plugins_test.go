@@ -67,7 +67,7 @@ plugins:
     command: /usr/local/bin/open-job
     args: [$NAMESPACE, $NAME, $CONTEXT]
     background: true
-  - key: shift+x
+  - key: shift+z
     scopes: [all]
     command: /bin/describe-all
     confirm: true
@@ -96,7 +96,7 @@ plugins:
 		t.Fatalf("help = %+v", h)
 	}
 	q := ps[1]
-	if q.key != "X" || q.desc != "describe-all" || !q.confirm || q.background {
+	if q.key != "Z" || q.desc != "describe-all" || !q.confirm || q.background {
 		t.Fatalf("plugin 1 = %+v", q)
 	}
 }

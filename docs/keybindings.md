@@ -33,6 +33,7 @@ can run any of these and jump to any resource.
 | `K` | cordon / uncordon a node (with confirm) |
 | `D` | drain a node: cordon and evict its pods (with confirm) |
 | `x` / `Delete` | delete (with confirm) |
+| `X` | delete all displayed rows (with confirm) |
 | `O` | open Kubernetes docs for the current resource, when known |
 
 The bottom bar adapts to the selected resource: pods show logs, node, and

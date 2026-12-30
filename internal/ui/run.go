@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -29,17 +30,9 @@ type Options struct {
 // take precedence over the remembered context/namespace from the last session.
 func Run(opts Options) error {
 	saved, hasSaved := loadState()
-	ctxName := opts.Context
-	if ctxName == "" && hasSaved {
-		ctxName = saved.Context
-	}
-	if err := k8s.ValidateKubeconfig(ctxName, opts.Kubeconfig, opts.Impersonate); err != nil {
-		if opts.Context != "" || ctxName == "" {
-			return err
-		}
-		if err := k8s.ValidateKubeconfig("", opts.Kubeconfig, opts.Impersonate); err != nil {
-			return err
-		}
+	startupContexts, err := validateStartupKubeconfig(opts, saved, hasSaved)
+	if err != nil {
+		return err
 	}
 
 	// Theme precedence: --theme flag, then $KU_THEME, then the remembered choice.
@@ -59,6 +52,9 @@ func Run(opts Options) error {
 	// can be toggled at runtime from the command palette.
 	app.readOnly = !opts.Edit
 	app.spin = newSpinner(th)
+	if len(startupContexts) > 0 {
+		app.openStartupContextPicker(startupContexts)
+	}
 
 	// Suppress client-go klog stderr output before Bubble Tea takes over the screen.
 	k8s.SilenceLogs()
@@ -74,6 +70,35 @@ func Run(opts Options) error {
 	// A clean farewell on the normal screen once the alt-screen is torn down.
 	fmt.Printf("\n  %s\n\n", goodbye(th))
 	return nil
+}
+
+// validateStartupKubeconfig verifies local kubeconfig loading before starting
+// Bubble Tea. When no explicit or remembered context applies and current-context
+// is empty, it returns the available context names so the TUI can open the
+// context picker at startup instead of failing.
+func validateStartupKubeconfig(opts Options, saved savedState, hasSaved bool) ([]string, error) {
+	ctxName := opts.Context
+	if ctxName == "" && hasSaved {
+		ctxName = saved.Context
+	}
+	err := k8s.ValidateKubeconfig(ctxName, opts.Kubeconfig, opts.Impersonate)
+	if err == nil {
+		return nil, nil
+	}
+	if opts.Context != "" {
+		return nil, err
+	}
+	if ctxName != "" {
+		err = k8s.ValidateKubeconfig("", opts.Kubeconfig, opts.Impersonate)
+		if err == nil {
+			return nil, nil
+		}
+	}
+	var noCtx *k8s.NoCurrentContextError
+	if errors.As(err, &noCtx) {
+		return noCtx.Contexts, nil
+	}
+	return nil, err
 }
 
 // goodbye is the farewell line printed after a clean quit.

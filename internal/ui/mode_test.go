@@ -107,6 +107,7 @@ func TestReadOnlyBlocksMutations(t *testing.T) {
 		call func(App) (tea.Model, tea.Cmd)
 	}{
 		{"delete", func(a App) (tea.Model, tea.Cmd) { return a.openDelete() }},
+		{"delete all", func(a App) (tea.Model, tea.Cmd) { return a.openDeleteAll() }},
 		{"edit", func(a App) (tea.Model, tea.Cmd) { return a.editTarget(target{name: "x"}) }},
 		{"scale", func(a App) (tea.Model, tea.Cmd) { return a.openScale() }},
 		{"restart", func(a App) (tea.Model, tea.Cmd) { return a.openRestart() }},
@@ -307,14 +308,14 @@ func TestPaletteRespectsMode(t *testing.T) {
 	nodes, _ := reg.Resolve("nodes")
 
 	full := paletteIDs(pods, false, false)
-	for _, id := range []string{"act:edit", "act:delete", "act:shell"} {
+	for _, id := range []string{"act:edit", "act:delete", "act:deleteall", "act:shell"} {
 		if !full[id] {
 			t.Errorf("full mode palette should offer %s", id)
 		}
 	}
 
 	ro := paletteIDs(pods, true, false)
-	for _, id := range []string{"act:edit", "act:delete", "act:shell"} {
+	for _, id := range []string{"act:edit", "act:delete", "act:deleteall", "act:shell"} {
 		if ro[id] {
 			t.Errorf("read-only palette should not offer %s", id)
 		}

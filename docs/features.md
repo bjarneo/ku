@@ -172,7 +172,8 @@ See [Configuration](configuration.md#plugins) for the fields and examples.
 count. `R` triggers a rolling restart of a deployment, statefulset, or daemonset
 (the same restartedAt-annotation mechanism kubectl uses), after a confirm. `t`
 on a CronJob creates a one-off Job from its job template, after a confirm. `x`
-deletes the selected object after a confirm.
+deletes the selected object after a confirm. `X` deletes every row currently
+displayed in the table, respecting any active filter or scope, after a confirm.
 
 The bottom bar is context-aware: it shows logs and shell for pods, port-forward
 for Services, scale and restart for workloads, and trigger for CronJobs, so the

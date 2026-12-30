@@ -86,11 +86,12 @@ type App struct {
 	// connection and config load run in the background (startupCmd). opts/saved
 	// are kept so the load result can be applied; startErr surfaces a fatal
 	// connection error to Run after the program exits.
-	splash   bool
-	opts     Options
-	saved    savedState
-	hasSaved bool
-	startErr error
+	splash               bool
+	pickedStartupContext bool
+	opts                 Options
+	saved                savedState
+	hasSaved             bool
+	startErr             error
 
 	width, height int // usable area, inside the outer gutter
 	gutter        int // equal padding (cells) on every side
@@ -249,6 +250,10 @@ func (a App) adoptStartup(m startupReadyMsg) (tea.Model, tea.Cmd) {
 			a.useResource(ri)
 		}
 	}
+	if a.pickedStartupContext {
+		a.pickedStartupContext = false
+		a.persist()
+	}
 	a.relayout()
 	if !a.sidebarVisible() {
 		a.focus = focusMain
@@ -262,6 +267,10 @@ func (a App) adoptStartup(m startupReadyMsg) (tea.Model, tea.Cmd) {
 
 func (a App) Init() tea.Cmd {
 	if a.splash {
+		if a.overlay == overlaySelector {
+			// Waiting for the user to choose a context before connecting.
+			return checkUpdateCmd(a.opts.Version)
+		}
 		// Animate the spinner while the cluster connection and config load run in
 		// the background. The update check runs alongside and never blocks startup.
 		return tea.Batch(a.spin.Tick, startupCmd(a.opts, a.saved, a.hasSaved, a.keys), checkUpdateCmd(a.opts.Version))
@@ -346,9 +355,9 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 
 	case tea.KeyMsg:
-		// Ignore input until the cluster is connected, except ctrl+c, which
-		// handleKey handles uniformly.
-		if a.splash && m.String() != "ctrl+c" {
+		// Ignore input until the cluster is connected, except ctrl+c or the
+		// startup context picker when no current-context is configured.
+		if a.splash && a.overlay != overlaySelector && m.String() != "ctrl+c" {
 			return a, nil
 		}
 		return a.handleKey(m)
@@ -375,7 +384,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		a.spin, cmd = a.spin.Update(m)
 		// Keep the tick loop alive during the startup splash and any data load.
-		if a.splash || a.loading {
+		if (a.splash && a.overlay == overlayNone) || a.loading {
 			return a, cmd
 		}
 		return a, nil
@@ -965,6 +974,8 @@ func (a App) updateMainKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a.openRestart()
 	case key.Matches(msg, a.keys.Trigger):
 		return a.openTriggerJob()
+	case key.Matches(msg, a.keys.DeleteAll):
+		return a.openDeleteAll()
 	case key.Matches(msg, a.keys.Delete):
 		return a.openDelete()
 	case key.Matches(msg, a.keys.Cordon):
@@ -1181,6 +1192,9 @@ func (a App) updateSelector(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		a.overlay = overlayNone
 		if previewing {
 			a.applyTheme(a.themeBase)
+		}
+		if a.splash && a.client == nil {
+			return a, tea.Quit
 		}
 		return a, nil
 	case res.accepted:
@@ -2107,6 +2121,35 @@ func (a App) openDelete() (tea.Model, tea.Cmd) {
 		deleteCmd(a.client, a.res, row.Namespace, row.Name))
 }
 
+// openDeleteAll deletes every row currently displayed (respecting any active
+// filter or scope) after one danger confirmation.
+func (a App) openDeleteAll() (tea.Model, tea.Cmd) {
+	if a.denyReadOnly("delete") {
+		return a, nil
+	}
+	if a.screen != screenTable {
+		return a, nil
+	}
+	rows := append([]k8s.Row(nil), a.table.rows...)
+	if len(rows) == 0 {
+		return a, nil
+	}
+	scope := ""
+	if a.res.Namespaced {
+		if a.namespace == "" {
+			scope = " across all namespaces"
+		} else {
+			scope = " in " + a.namespace
+		}
+	}
+	msg := fmt.Sprintf("Delete all %d %s%s?", len(rows), a.res.Resource, scope)
+	if a.table.filterActive() {
+		msg = fmt.Sprintf("Delete %d filtered %s%s?", len(rows), a.res.Resource, scope)
+	}
+	return a.confirmAction("Delete "+a.res.Resource, msg, true,
+		bulkDeleteCmd(a.client, a.res, rows))
+}
+
 func (a App) openRestart() (tea.Model, tea.Cmd) {
 	if a.denyReadOnly("restart") {
 		return a, nil
@@ -2356,6 +2399,13 @@ func (a App) openPalette() (tea.Model, tea.Cmd) {
 				selItem{title: "Edit in editor", desc: "e", id: "act:edit"},
 				selItem{title: "Delete " + row.Name, desc: "x", id: "act:delete"},
 			)
+			if a.screen == screenTable && len(a.table.rows) > 0 {
+				items = append(items, selItem{
+					title: fmt.Sprintf("Delete all %d %s", len(a.table.rows), a.res.Resource),
+					desc:  "X",
+					id:    "act:deleteall",
+				})
+			}
 		}
 		if a.res.IsPod() {
 			items = append(items, selItem{title: "Logs", desc: "l", id: "act:logs"})
@@ -2471,6 +2521,18 @@ func (a App) openContextPicker() (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
+// openStartupContextPicker opens the context selector on the splash screen when
+// the kubeconfig defines contexts but has no current-context selected.
+func (a *App) openStartupContextPicker(contexts []string) {
+	a.sel = newSelector(a.theme)
+	items := make([]selItem, 0, len(contexts))
+	for _, c := range contexts {
+		items = append(items, selItem{title: c, id: c})
+	}
+	a.sel.open(selContext, "Select context", "context", items, false)
+	a.overlay = overlaySelector
+}
+
 func (a App) openThemePicker() (tea.Model, tea.Cmd) {
 	a.themeBase = a.theme
 	items := make([]selItem, 0, len(ocThemeList)+1)
@@ -2538,6 +2600,11 @@ func (a App) applySelection(res selResult) (tea.Model, tea.Cmd) {
 		a.persist()
 		return a.reload()
 	case selContext:
+		if a.client == nil {
+			a.opts.Context = res.id
+			a.pickedStartupContext = true
+			return a, tea.Batch(a.spin.Tick, startupCmd(a.opts, a.saved, a.hasSaved, a.keys))
+		}
 		if res.id == a.client.ContextName {
 			return a, nil
 		}
@@ -2610,6 +2677,8 @@ func (a App) applyPalette(id string) (tea.Model, tea.Cmd) {
 		return a.openEdit()
 	case "act:delete":
 		return a.openDelete()
+	case "act:deleteall":
+		return a.openDeleteAll()
 	case "act:logs":
 		return a.openLogs()
 	case "act:node":
@@ -2699,7 +2768,11 @@ func (a App) render() string {
 		return "starting ku…"
 	}
 	if a.splash {
-		return lipgloss.NewStyle().Padding(a.gutter, a.gutter).Render(a.splashView())
+		bg := a.splashView()
+		if a.overlay == overlaySelector {
+			bg = overlayCenter(bg, a.sel.View(a.width, a.height), a.width, a.height)
+		}
+		return lipgloss.NewStyle().Padding(a.gutter, a.gutter).Render(bg)
 	}
 
 	body := a.screenBody()
@@ -2743,8 +2816,12 @@ const kuLogo = `██   ██ ██    ██
 func (a App) splashView() string {
 	logo := a.theme.HeaderVal.Render(kuLogo)
 	w := lipgloss.Width(logo)
-	spin := lipgloss.PlaceHorizontal(w, lipgloss.Center, a.spin.View())
 	credit := lipgloss.PlaceHorizontal(w, lipgloss.Center, a.theme.Dim.Render(creatorHandle))
+	if a.overlay == overlaySelector {
+		block := lipgloss.JoinVertical(lipgloss.Left, logo, "", credit)
+		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, block)
+	}
+	spin := lipgloss.PlaceHorizontal(w, lipgloss.Center, a.spin.View())
 	block := lipgloss.JoinVertical(lipgloss.Left, logo, "", spin, "", credit)
 	return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, block)
 }
@@ -3112,7 +3189,7 @@ func (a App) hints() []hint {
 		h = append(h, hint{"t", "trigger"})
 	}
 	if writes {
-		h = append(h, hint{"e", "edit"}, hint{"x", "del"})
+		h = append(h, hint{"e", "edit"}, hint{"x", "del"}, hint{"X", "del all"})
 	}
 	for _, p := range a.activePlugins() {
 		h = append(h, hint{p.key, p.desc})
