@@ -28,6 +28,7 @@ type keyMap struct {
 	Trigger     key.Binding
 	Delete      key.Binding
 	DeleteAll   key.Binding
+	MarkRow     key.Binding
 	Cordon      key.Binding
 	Drain       key.Binding
 	Docs        key.Binding
@@ -89,6 +90,7 @@ func defaultKeys() keyMap {
 		Trigger:     key.NewBinding(key.WithKeys("t"), key.WithHelp("t", "trigger job")),
 		Delete:      key.NewBinding(key.WithKeys("x", "delete"), key.WithHelp("x", "delete")),
 		DeleteAll:   key.NewBinding(key.WithKeys("X"), key.WithHelp("X", "delete all")),
+		MarkRow:     key.NewBinding(key.WithKeys("space"), key.WithHelp("space", "select row")),
 		Cordon:      key.NewBinding(key.WithKeys("K"), key.WithHelp("K", "cordon node")),
 		Drain:       key.NewBinding(key.WithKeys("D"), key.WithHelp("D", "drain node")),
 		Docs:        key.NewBinding(key.WithKeys("O"), key.WithHelp("O", "open docs")),
@@ -134,7 +136,7 @@ type helpGroup struct {
 func (k keyMap) groups() []helpGroup {
 	return []helpGroup{
 		{"Navigation", []key.Binding{k.Up, k.Down, k.HalfUp, k.HalfDown, k.PageUp, k.PageDown, k.Top, k.Bottom, k.HScroll}},
-		{"Actions", []key.Binding{k.Enter, k.Describe, k.YAML, k.Logs, k.DeployLogs, k.Node, k.NodePods, k.Edit, k.Shell, k.PortForward, k.Restart, k.Trigger, k.Delete, k.DeleteAll, k.Cordon, k.Drain, k.Docs}},
+		{"Actions", []key.Binding{k.Enter, k.Describe, k.YAML, k.Logs, k.DeployLogs, k.Node, k.NodePods, k.Edit, k.Shell, k.PortForward, k.Restart, k.Trigger, k.MarkRow, k.Delete, k.DeleteAll, k.Cordon, k.Drain, k.Docs}},
 		{"Views", []key.Binding{k.Focus, k.Jump, k.Palette, k.EditMode, k.Filter, k.Sort, k.Refresh, k.Wide, k.Command}},
 		{"Cluster", []key.Binding{k.Namespace, k.AllNS, k.Context}},
 		{"Logs", []key.Binding{k.Follow, k.Previous, k.Timestamps, k.Filter, k.Wrap, k.Select, k.Mark, k.Copy, k.CopyAll, k.Clear}},

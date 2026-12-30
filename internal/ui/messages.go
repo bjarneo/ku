@@ -17,10 +17,11 @@ import (
 )
 
 const (
-	opTimeout       = 15 * time.Second
-	refreshInterval = 2 * time.Second
-	logTailLines    = 1000 // initial server-side tail, so we never fetch the whole log
-	logBatchMax     = 2048 // lines drained per update, so a burst renders at once
+	opTimeout           = 15 * time.Second
+	refreshInterval     = 2 * time.Second
+	watchResyncInterval = 30 * time.Second
+	logTailLines        = 1000 // initial server-side tail, so we never fetch the whole log
+	logBatchMax         = 2048 // lines drained per update, so a burst renders at once
 )
 
 // --- messages ---------------------------------------------------------------
@@ -142,6 +143,18 @@ type editReadyMsg struct {
 
 type tickMsg time.Time
 
+type watchStartedMsg struct {
+	session int
+	ch      <-chan struct{}
+	cancel  context.CancelFunc
+	err     error
+}
+
+type watchEventMsg struct {
+	session int
+	closed  bool
+}
+
 // termTickMsg drives the embedded terminal's repaint loop.
 type termTickMsg struct{ session int }
 
@@ -247,6 +260,25 @@ func loadResourceCmd(cl *k8s.Client, seq int, res k8s.ResourceInfo, ns, fieldSel
 		defer cancel()
 		tbl, err := cl.ListTableWithMetrics(ctx, res, ns, fieldSelector, labelSelector)
 		return resourcesLoadedMsg{client: cl, seq: seq, res: res, ns: ns, tbl: tbl, err: err}
+	}
+}
+
+func startWatchCmd(cl *k8s.Client, session int, res k8s.ResourceInfo, ns, fieldSelector, labelSelector, resourceVersion string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithCancel(context.Background())
+		ch, err := cl.WatchChanges(ctx, res, ns, fieldSelector, labelSelector, resourceVersion)
+		if err != nil {
+			cancel()
+			return watchStartedMsg{session: session, err: err}
+		}
+		return watchStartedMsg{session: session, ch: ch, cancel: cancel}
+	}
+}
+
+func waitWatchEventCmd(session int, ch <-chan struct{}) tea.Cmd {
+	return func() tea.Msg {
+		_, ok := <-ch
+		return watchEventMsg{session: session, closed: !ok}
 	}
 }
 

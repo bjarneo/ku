@@ -47,6 +47,8 @@ type tableView struct {
 	offset int // first visible row
 	width  int
 	height int
+
+	marked map[rowRef]bool // multi-selected rows keyed by namespace/name
 }
 
 func newTableView(th Theme) tableView {
@@ -78,9 +80,11 @@ func (v *tableView) setData(t *k8s.Table) {
 	if t == nil {
 		v.cols = nil
 		v.allRows = nil
+		v.marked = nil
 	} else {
 		v.cols = t.Columns
 		v.allRows = t.Rows
+		v.pruneMarks()
 	}
 	v.rebuild()
 	if prev.Name != "" {
@@ -192,6 +196,64 @@ func (v *tableView) selected() (k8s.Row, bool) {
 }
 
 func (v *tableView) count() int { return len(v.rows) }
+
+func (v *tableView) toggleMark() bool {
+	row, ok := v.selected()
+	if !ok {
+		return false
+	}
+	ref := rowRef{ns: row.Namespace, name: row.Name}
+	if v.marked == nil {
+		v.marked = make(map[rowRef]bool)
+	}
+	if v.marked[ref] {
+		delete(v.marked, ref)
+	} else {
+		v.marked[ref] = true
+	}
+	if v.cursor < len(v.rows)-1 {
+		v.moveCursor(1)
+	}
+	return true
+}
+
+func (v *tableView) clearMarks() { v.marked = nil }
+
+func (v *tableView) isMarked(r k8s.Row) bool {
+	return len(v.marked) > 0 && v.marked[rowRef{ns: r.Namespace, name: r.Name}]
+}
+
+func (v *tableView) markedCount() int { return len(v.marked) }
+
+// markedRows returns the currently visible rows that are multi-selected, in
+// display order.
+func (v *tableView) markedRows() []k8s.Row {
+	if len(v.marked) == 0 {
+		return nil
+	}
+	out := make([]k8s.Row, 0, len(v.marked))
+	for _, r := range v.rows {
+		if v.marked[rowRef{ns: r.Namespace, name: r.Name}] {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (v *tableView) pruneMarks() {
+	if len(v.marked) == 0 {
+		return
+	}
+	present := make(map[rowRef]bool, len(v.allRows))
+	for _, r := range v.allRows {
+		present[rowRef{ns: r.Namespace, name: r.Name}] = true
+	}
+	for ref := range v.marked {
+		if !present[ref] {
+			delete(v.marked, ref)
+		}
+	}
+}
 
 // rowCell returns the row's value for the named column (case-insensitive), or
 // "" when the column is absent. Wide (priority > 0) columns are always present
@@ -545,11 +607,20 @@ func (v tableView) headerLineWithPlan(plan []colSlot) string {
 
 func (v tableView) renderRow(plan []colSlot, row k8s.Row, selected bool) string {
 	var b strings.Builder
-	for _, cs := range plan {
+	marked := v.isMarked(row)
+	for slot, cs := range plan {
 		ci := v.vis[cs.n]
 		val := cell(row.Cells, ci)
 		txt := cellFit(val, cs.width)
-		b.WriteByte(' ')
+		if slot == 0 && marked {
+			if selected {
+				b.WriteString("●")
+			} else {
+				b.WriteString(v.th.Warn.Render("●"))
+			}
+		} else {
+			b.WriteByte(' ')
+		}
 		if selected {
 			b.WriteString(txt) // colored later via the whole-row highlight
 		} else if row.Dimmed {

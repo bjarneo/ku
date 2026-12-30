@@ -30,8 +30,9 @@ type Row struct {
 
 // Table is the rendered, server-side-printed view of a resource list.
 type Table struct {
-	Columns []Column
-	Rows    []Row
+	Columns         []Column
+	Rows            []Row
+	ResourceVersion string
 }
 
 // tableAccept negotiates server-side table printing. Do not include plain JSON:
@@ -153,8 +154,9 @@ func convertTable(mt *metav1.Table, res ResourceInfo, showNS bool) *Table {
 		colsCap++
 	}
 	t := &Table{
-		Columns: make([]Column, 0, colsCap),
-		Rows:    make([]Row, 0, len(mt.Rows)),
+		Columns:         make([]Column, 0, colsCap),
+		Rows:            make([]Row, 0, len(mt.Rows)),
+		ResourceVersion: mt.ResourceVersion,
 	}
 
 	if showNS {

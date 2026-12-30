@@ -137,9 +137,14 @@ type App struct {
 	nextPortForwardID int
 	themeBase         Theme // theme to restore on theme-picker cancel
 
-	logSession int
-	loadSeq    int
-	lookupSeq  int
+	logSession       int
+	loadSeq          int
+	lookupSeq        int
+	watchSession     int
+	watchCancel      context.CancelFunc
+	watchCh          <-chan struct{}
+	watchActive      bool
+	tableRefreshedAt time.Time
 
 	spin      spinner.Model
 	loading   bool
@@ -392,7 +397,8 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		cmds := []tea.Cmd{tickCmd()}
 		switch {
-		case a.screen == screenTable && a.overlay == overlayNone && !a.loading:
+		case a.screen == screenTable && a.overlay == overlayNone && !a.loading &&
+			(!a.watchActive || time.Time(m).Sub(a.tableRefreshedAt) >= watchResyncInterval):
 			a.loading = true
 			a.loadSeq++
 			cmds = append(cmds, loadResourceCmd(a.client, a.loadSeq, a.res, a.namespace, a.scopeSelector(), a.scopeLabelSelector()), a.spin.Tick)
@@ -403,6 +409,40 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.cockpitAt = time.Time(m)
 			a.loadSeq++
 			cmds = append(cmds, loadCockpitCmd(a.client, a.loadSeq), a.spin.Tick)
+		}
+		return a, tea.Batch(cmds...)
+
+	case watchStartedMsg:
+		if m.session != a.watchSession || a.screen != screenTable {
+			if m.cancel != nil {
+				m.cancel()
+			}
+			return a, nil
+		}
+		if m.err != nil {
+			a.watchActive = false
+			return a, nil
+		}
+		a.watchCancel = m.cancel
+		a.watchCh = m.ch
+		a.watchActive = true
+		return a, waitWatchEventCmd(m.session, m.ch)
+
+	case watchEventMsg:
+		if m.session != a.watchSession {
+			return a, nil
+		}
+		if m.closed {
+			a.watchActive = false
+			a.watchCancel = nil
+			a.watchCh = nil
+			return a, nil
+		}
+		cmds := []tea.Cmd{waitWatchEventCmd(m.session, a.watchCh)}
+		if a.screen == screenTable && a.overlay == overlayNone && !a.loading {
+			a.loading = true
+			a.loadSeq++
+			cmds = append(cmds, loadResourceCmd(a.client, a.loadSeq, a.res, a.namespace, a.scopeSelector(), a.scopeLabelSelector()), a.spin.Tick)
 		}
 		return a, tea.Batch(cmds...)
 
@@ -422,6 +462,7 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case resourcesLoadedMsg:
 		if m.client == a.client && m.seq == a.loadSeq && m.res.Key() == a.res.Key() && m.ns == a.namespace {
 			a.loading = false
+			a.tableRefreshedAt = time.Now()
 			if m.err != nil {
 				a.setStatus(trimErr(m.err), true)
 			} else {
@@ -431,6 +472,9 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					a.pendingSelect = rowRef{}
 				}
 				a.clearStatus()
+				if !a.watchActive && a.screen == screenTable && m.tbl != nil && m.tbl.ResourceVersion != "" {
+					return a, a.startWatch(m.tbl.ResourceVersion)
+				}
 			}
 		}
 		return a, nil
@@ -728,6 +772,7 @@ func (a App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if msg.String() == "ctrl+c" {
+		a.stopWatch()
 		a.logs.stop()
 		a.stopPortForwards()
 		return a, tea.Quit
@@ -843,21 +888,28 @@ func (a App) updateTable(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// Global keys, available regardless of which pane has focus.
 	switch {
 	case key.Matches(msg, a.keys.Quit):
+		a.stopWatch()
 		a.logs.stop()
 		a.stopPortForwards()
 		return a, tea.Quit
 	case key.Matches(msg, a.keys.Back):
-		// esc clears an applied filter, then an active node scope; otherwise it
-		// is a no-op on the table.
+		// esc clears an applied filter, then multi-select marks, then an active
+		// scope; otherwise it is a no-op on the table.
 		if a.table.filterActive() {
 			a.table.stopFilter(true)
 			a.setStatus("filter cleared", false)
+			return a, nil
+		}
+		if a.table.markedCount() > 0 {
+			a.table.clearMarks()
+			a.setStatus("selection cleared", false)
 			return a, nil
 		}
 		if a.nodeScope != "" || a.labelScope != "" {
 			a.nodeScope = ""
 			a.labelScope = ""
 			a.labelScopeOwner = ""
+			a.stopWatch()
 			a.setStatus("showing all pods", false)
 			return a.reload()
 		}
@@ -974,6 +1026,9 @@ func (a App) updateMainKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a.openRestart()
 	case key.Matches(msg, a.keys.Trigger):
 		return a.openTriggerJob()
+	case key.Matches(msg, a.keys.MarkRow):
+		a.table.toggleMark()
+		return a, nil
 	case key.Matches(msg, a.keys.DeleteAll):
 		return a.openDeleteAll()
 	case key.Matches(msg, a.keys.Delete):
@@ -1279,6 +1334,24 @@ func (a App) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // --- actions ----------------------------------------------------------------
 
+func (a *App) stopWatch() {
+	if a.watchCancel != nil {
+		a.watchCancel()
+		a.watchCancel = nil
+	}
+	a.watchCh = nil
+	a.watchActive = false
+	a.watchSession++
+}
+
+func (a *App) startWatch(rv string) tea.Cmd {
+	a.stopWatch()
+	if a.client == nil || a.screen != screenTable || a.res.Resource == "" {
+		return nil
+	}
+	return startWatchCmd(a.client, a.watchSession, a.res, a.namespace, a.scopeSelector(), a.scopeLabelSelector(), rv)
+}
+
 func (a App) reload() (tea.Model, tea.Cmd) {
 	a.loading = true
 	a.loadSeq++
@@ -1291,6 +1364,7 @@ func (a App) switchResource(ri k8s.ResourceInfo) (tea.Model, tea.Cmd) {
 }
 
 func (a *App) useResource(ri k8s.ResourceInfo) {
+	a.stopWatch()
 	a.lookupSeq++
 	a.res = ri
 	a.screen = screenTable
@@ -1301,12 +1375,14 @@ func (a *App) useResource(ri k8s.ResourceInfo) {
 	a.labelScopeOwner = ""
 	a.sidebar.syncTo(ri.Key())
 	a.table.stopFilter(true)
+	a.table.clearMarks()
 	a.table.resetSort()    // columns differ per resource
 	a.table.resetHScroll() // restart horizontal scroll from the left
 	a.table.setData(nil)
 }
 
 func (a App) switchToCockpit() (tea.Model, tea.Cmd) {
+	a.stopWatch()
 	a.lookupSeq++
 	a.screen = screenCockpit
 	a.focus = focusMain
@@ -2112,6 +2188,13 @@ func (a App) openDelete() (tea.Model, tea.Cmd) {
 	if a.denyReadOnly("delete") {
 		return a, nil
 	}
+	if marked := a.table.markedRows(); len(marked) > 0 {
+		rows := append([]k8s.Row(nil), marked...)
+		a.table.clearMarks()
+		return a.confirmAction("Delete "+a.res.Resource,
+			fmt.Sprintf("Delete %d selected %s?", len(rows), a.res.Resource), true,
+			bulkDeleteCmd(a.client, a.res, rows))
+	}
 	row, ok := a.table.selected()
 	if !ok {
 		return a, nil
@@ -2326,6 +2409,8 @@ func (a App) openCommand() (tea.Model, tea.Cmd) {
 }
 
 func (a App) toggleAllNS() (tea.Model, tea.Cmd) {
+	a.stopWatch()
+	a.table.clearMarks()
 	a.lookupSeq++
 	if a.namespace == "" {
 		a.namespace = a.lastNS
@@ -2338,6 +2423,7 @@ func (a App) toggleAllNS() (tea.Model, tea.Cmd) {
 }
 
 func (a App) adoptClient(cl *k8s.Client) (tea.Model, tea.Cmd) {
+	a.stopWatch()
 	a.logs.stop()
 	a.stopPortForwards()
 	a.logSession++
@@ -2395,9 +2481,13 @@ func (a App) openPalette() (tea.Model, tea.Cmd) {
 			selItem{title: "View YAML", desc: "y", id: "act:yaml"},
 		)
 		if writes {
+			delTitle := "Delete " + row.Name
+			if n := len(a.table.markedRows()); n > 0 {
+				delTitle = fmt.Sprintf("Delete %d selected %s", n, a.res.Resource)
+			}
 			items = append(items,
 				selItem{title: "Edit in editor", desc: "e", id: "act:edit"},
-				selItem{title: "Delete " + row.Name, desc: "x", id: "act:delete"},
+				selItem{title: delTitle, desc: "x", id: "act:delete"},
 			)
 			if a.screen == screenTable && len(a.table.rows) > 0 {
 				items = append(items, selItem{
@@ -2406,6 +2496,9 @@ func (a App) openPalette() (tea.Model, tea.Cmd) {
 					id:    "act:deleteall",
 				})
 			}
+		}
+		if a.table.markedCount() > 0 {
+			items = append(items, selItem{title: "Clear row selection", desc: "esc", id: "act:clearmarks"})
 		}
 		if a.res.IsPod() {
 			items = append(items, selItem{title: "Logs", desc: "l", id: "act:logs"})
@@ -2590,6 +2683,8 @@ func (a App) applySelection(res selResult) (tea.Model, tea.Cmd) {
 		a.setStatus("unknown resource", true)
 		return a, nil
 	case selNamespace:
+		a.stopWatch()
+		a.table.clearMarks()
 		a.lookupSeq++
 		if res.id == "*" {
 			a.namespace = ""
@@ -2679,6 +2774,10 @@ func (a App) applyPalette(id string) (tea.Model, tea.Cmd) {
 		return a.openDelete()
 	case "act:deleteall":
 		return a.openDeleteAll()
+	case "act:clearmarks":
+		a.table.clearMarks()
+		a.setStatus("selection cleared", false)
+		return a, nil
 	case "act:logs":
 		return a.openLogs()
 	case "act:node":
@@ -2738,6 +2837,7 @@ func (a App) applyPalette(id string) (tea.Model, tea.Cmd) {
 		a.overlay = overlayHelp
 		return a, nil
 	case "cmd:quit":
+		a.stopWatch()
 		a.logs.stop()
 		a.stopPortForwards()
 		return a, tea.Quit
@@ -2949,6 +3049,9 @@ func (a App) headerView() string {
 	// Surface an applied filter so a narrowed list never looks like the whole set.
 	if a.table.filterActive() && !a.table.filtering {
 		chips = append(chips, th.HeaderKey.Render("filter ")+th.Warn.Render("/"+truncate(a.table.filterValue(), 24)))
+	}
+	if a.screen == screenTable && a.table.markedCount() > 0 {
+		chips = append(chips, th.HeaderKey.Render("sel ")+th.Warn.Render(itoa(a.table.markedCount())))
 	}
 
 	right := ""
